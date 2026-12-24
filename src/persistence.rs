@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -18,6 +20,8 @@ pub struct SessionPaths {
 #[derive(Debug, Clone)]
 pub struct StateStore {
     base_dir: PathBuf,
+    // State file content that can be overwritten without losing anything.
+    replaceable: RefCell<Option<Vec<u8>>>,
 }
 
 impl StateStore {
@@ -32,13 +36,17 @@ impl StateStore {
             })
             .unwrap_or_else(|| PathBuf::from("."))
             .join("switchboard-native");
-        Self { base_dir }
+        Self {
+            base_dir,
+            replaceable: RefCell::default(),
+        }
     }
 
     #[cfg(test)]
     pub fn with_base_dir(base_dir: impl Into<PathBuf>) -> Self {
         Self {
             base_dir: base_dir.into(),
+            replaceable: RefCell::default(),
         }
     }
 
@@ -60,36 +68,49 @@ impl StateStore {
     }
 
     fn read_loadable(&self) -> Option<AppState> {
-        let raw = fs::read_to_string(self.state_path()).ok()?;
-        sanitize_loaded_state(serde_json::from_str(&raw).ok()?)
+        let raw = fs::read(self.state_path()).ok()?;
+        let state = sanitize_loaded_state(serde_json::from_slice(&raw).ok()?)?;
+        let on_disk: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        if serde_json::to_value(&state).is_ok_and(|kept| kept == on_disk) {
+            self.replaceable.replace(Some(raw));
+        }
+        Some(state)
     }
 
-    fn back_up_unloadable(&self) -> Result<()> {
+    fn back_up_unknown(&self) -> Result<()> {
         let target = self.state_path();
-        let exists = target
-            .try_exists()
-            .with_context(|| format!("check {}", target.display()))?;
-        if !exists || self.read_loadable().is_some() {
+        let current = match fs::read(&target) {
+            Ok(raw) => Some(raw),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err).with_context(|| format!("read {}", target.display())),
+        };
+        if current == *self.replaceable.borrow() {
             return Ok(());
         }
         let backup = target.with_file_name(format!("{STATE_FILE}.{}.bak", uuid::Uuid::new_v4()));
-        fs::rename(&target, &backup).with_context(|| {
-            format!("back up unloadable state {} to {}", target.display(), backup.display())
-        })
+        // Not a rename: the state file must stay in place if a later step of the save fails.
+        fs::hard_link(&target, &backup)
+            .or_else(|_| fs::copy(&target, &backup).map(drop))
+            .with_context(|| {
+                format!("back up state {} to {}", target.display(), backup.display())
+            })?;
+        self.replaceable.replace(current);
+        Ok(())
     }
 
     pub fn save(&self, state: &AppState) -> Result<()> {
         fs::create_dir_all(&self.base_dir)
             .with_context(|| format!("create {}", self.base_dir.display()))?;
         let serialized = serde_json::to_string_pretty(state).context("serialize app state")?;
-        self.back_up_unloadable()?;
+        self.back_up_unknown()?;
         let target = self.state_path();
         let tmp = unique_temp_path(&target);
-        fs::write(&tmp, serialized)
+        fs::write(&tmp, &serialized)
             .with_context(|| format!("write temp state {}", tmp.display()))?;
         fs::rename(&tmp, &target).with_context(|| {
             format!("replace {} with {}", target.display(), tmp.display())
         })?;
+        self.replaceable.replace(Some(serialized.into_bytes()));
         Ok(())
     }
 }
@@ -223,9 +244,122 @@ mod tests {
         let result = store.save(&AppState::initial());
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         let err = result.unwrap_err().to_string();
-        assert!(err.starts_with("back up unloadable state"), "{err}");
+        assert!(err.starts_with("back up state"), "{err}");
         assert_eq!(fs::read(store.state_path()).unwrap(), b"{broken json");
         assert_eq!(dir_entries(&dir), [store.state_path()]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_fails_and_keeps_valid_state_that_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.save(&AppState::initial()).unwrap();
+        let original = fs::read(store.state_path()).unwrap();
+        fs::set_permissions(store.state_path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let result = store.save(&AppState::initial());
+        assert_eq!(dir_entries(&dir), [store.state_path()]);
+        fs::set_permissions(store.state_path(), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(result.is_err());
+        assert_eq!(fs::read(store.state_path()).unwrap(), original);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_leaves_state_in_place_and_is_made_once() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        fs::write(store.state_path(), "{broken json").unwrap();
+        store.back_up_unknown().unwrap();
+        store.back_up_unknown().unwrap();
+        assert_eq!(fs::read(store.state_path()).unwrap(), b"{broken json");
+        assert_eq!(backup_contents(&store, &dir), [b"{broken json"]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_backs_up_state_that_became_loadable_after_load() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let good = serde_json::to_vec(&AppState::initial()).unwrap();
+
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        fs::write(store.state_path(), "{broken json").unwrap();
+        let state = store.load();
+        fs::write(store.state_path(), &good).unwrap();
+        store.save(&state).unwrap();
+        assert_eq!(backup_contents(&store, &dir), std::slice::from_ref(&good), "restored while open");
+        let _ = fs::remove_dir_all(dir);
+
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        fs::write(store.state_path(), &good).unwrap();
+        fs::set_permissions(store.state_path(), fs::Permissions::from_mode(0o000)).unwrap();
+        let state = store.load();
+        fs::set_permissions(store.state_path(), fs::Permissions::from_mode(0o644)).unwrap();
+        store.save(&state).unwrap();
+        assert_eq!(backup_contents(&store, &dir), [good], "unreadable at load");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_backs_up_state_whose_entries_were_discarded_on_load() {
+        let mut valid = AppState::initial();
+        valid
+            .create_service("Mail", "mail.example.com", None, "", "", true, || "mail".to_string())
+            .unwrap();
+        let mut rejected_url = valid.clone();
+        rejected_url.services[0].url = "ftp://x".to_string();
+        let mut duplicate_id = valid.clone();
+        duplicate_id.services.push(valid.services[0].clone());
+        let mut blank_workspace = valid.clone();
+        blank_workspace.workspaces.push(valid.workspaces[0].clone());
+        blank_workspace.workspaces[1].name.clear();
+        let mut unknown_field = serde_json::to_value(&valid).unwrap();
+        unknown_field["services"][0]["zoom"] = 1.5.into();
+        let cases = [
+            ("rejected url", serde_json::to_vec(&rejected_url).unwrap()),
+            ("duplicate id", serde_json::to_vec(&duplicate_id).unwrap()),
+            ("blank workspace", serde_json::to_vec(&blank_workspace).unwrap()),
+            ("unknown field", serde_json::to_vec(&unknown_field).unwrap()),
+        ];
+        for (case, original) in cases {
+            let dir = temp_dir();
+            let store = StateStore::with_base_dir(&dir);
+            fs::write(store.state_path(), &original).unwrap();
+            for _ in 0..2 {
+                store.save(&store.load()).unwrap();
+            }
+            assert_eq!(backup_contents(&store, &dir), [original], "{case}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn save_makes_no_backup_of_state_written_by_an_earlier_run() {
+        let dir = temp_dir();
+        let mut state = AppState::initial();
+        let mut ids = Vec::new();
+        for name in ["Mail", "Chat", "Docs"] {
+            let id = state
+                .create_service(name, "example.com/a", None, "", "", true, || name.to_string())
+                .unwrap();
+            ids.push(id);
+        }
+        state.enable_split(&ids[0], &ids[1], Some(0.1 + 0.2)).unwrap();
+        state.hibernate_service(&ids[2]).unwrap();
+        StateStore::with_base_dir(&dir).save(&state).unwrap();
+        for _ in 0..3 {
+            let store = StateStore::with_base_dir(&dir);
+            let mut state = store.load();
+            state.toggle_theme();
+            store.save(&state).unwrap();
+            store.save(&state).unwrap();
+            assert_eq!(dir_entries(&dir), [store.state_path()]);
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }

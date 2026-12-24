@@ -5,6 +5,7 @@ mod rail;
 mod stage;
 
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
 
 use gtk::glib;
@@ -247,7 +248,8 @@ impl AppController {
 
     fn persist(&self) {
         if let Err(err) = self.store.save(&self.state) {
-            eprintln!("Failed to save Switchboard state: {err:#}");
+            // eprintln! panics when stderr is unwritable, which would abort the app here.
+            let _ = writeln!(std::io::stderr(), "Failed to save Switchboard state: {err:#}");
         }
     }
 
