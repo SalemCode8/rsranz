@@ -1,0 +1,268 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+
+use super::AppController;
+use crate::domain::state::{new_id, ServiceUpdate};
+use crate::domain::types::{ServiceItem, Workspace};
+use crate::ui::dialogs::{
+    open_service_dialog, open_workspace_dialog, ServiceDialogAction, WorkspaceDialogAction,
+};
+
+impl AppController {
+    pub(super) fn show_service_context_menu(ctrl: &Rc<RefCell<Self>>, service: &ServiceItem) {
+        let menu = gtk::Menu::new();
+        let (is_popped, is_hibernated, is_muted) = {
+            let c = ctrl.borrow();
+            (
+                c.state.is_popped_out(&service.id),
+                c.state.is_hibernated(&service.id),
+                service.muted,
+            )
+        };
+
+        let add_item = |label: &str, handler: Box<dyn Fn()>| {
+            let item = gtk::MenuItem::with_label(label);
+            item.connect_activate(move |_| handler());
+            menu.append(&item);
+        };
+
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc = service.clone();
+            add_item(
+                if is_popped { "Bring back" } else { "Pop out" },
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    if c.state.is_popped_out(&svc.id) {
+                        c.pool.bring_back(&svc.id);
+                        c.state.bring_back_service(&svc.id);
+                    } else {
+                        let _ = c.state.popout_service(&svc.id);
+                        c.pool.popout(&svc);
+                    }
+                    c.save_and_render();
+                }),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                if is_hibernated { "Wake" } else { "Hibernate" },
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    if c.state.is_hibernated(&svc_id) {
+                        let _ = c.state.wake_service(&svc_id);
+                    } else {
+                        let _ = c.state.hibernate_service(&svc_id);
+                        c.pool.hibernate(&svc_id);
+                    }
+                    c.save_and_render();
+                }),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                if is_muted { "Unmute audio" } else { "Mute audio" },
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    if let Ok(muted) = c.state.toggle_service_muted(&svc_id) {
+                        c.pool.set_muted(&svc_id, muted);
+                        c.save_and_render();
+                    }
+                }),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Reload",
+                Box::new(move || ctrl.borrow().pool.reload(&svc_id)),
+            );
+        }
+        menu.append(&gtk::SeparatorMenuItem::new());
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Move up",
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.move_service_relative(&svc_id, -1);
+                    c.save_and_render();
+                }),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Move down",
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.move_service_relative(&svc_id, 1);
+                    c.save_and_render();
+                }),
+            );
+        }
+        menu.append(&gtk::SeparatorMenuItem::new());
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc = service.clone();
+            add_item(
+                "Edit service",
+                Box::new(move || AppController::open_edit_service_modal(&ctrl, svc.clone())),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Delete service",
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    if c.state.delete_service(&svc_id).is_ok() {
+                        c.pool.destroy_service(&svc_id);
+                        c.save_and_render();
+                    }
+                }),
+            );
+        }
+
+        menu.show_all();
+        menu.popup_at_pointer(None);
+    }
+
+    pub(super) fn open_add_service_modal(
+        ctrl: &Rc<RefCell<Self>>,
+        prefill_name: Option<String>,
+        prefill_url: Option<String>,
+    ) {
+        let (window, workspaces, active_ws_id) = {
+            let c = ctrl.borrow();
+            (
+                c.window.clone(),
+                c.state.workspaces.clone(),
+                c.state.active_workspace_id.clone(),
+            )
+        };
+        let ctrl = Rc::clone(ctrl);
+        open_service_dialog(
+            &window,
+            None,
+            prefill_name.as_deref(),
+            prefill_url.as_deref(),
+            &workspaces,
+            &active_ws_id,
+            move |action| {
+                if let ServiceDialogAction::Save(form) = action {
+                    let mut c = ctrl.borrow_mut();
+                    if c.state
+                        .create_service(
+                            &form.name,
+                            &form.url,
+                            Some(&form.workspace_id),
+                            &form.color,
+                            &form.initials,
+                            true,
+                            new_id,
+                        )
+                        .is_ok()
+                    {
+                        c.save_and_render();
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn open_edit_service_modal(ctrl: &Rc<RefCell<Self>>, service: ServiceItem) {
+        let (window, workspaces, active_ws_id) = {
+            let c = ctrl.borrow();
+            (
+                c.window.clone(),
+                c.state.workspaces.clone(),
+                c.state.active_workspace_id.clone(),
+            )
+        };
+        let svc_id = service.id.clone();
+        let ctrl = Rc::clone(ctrl);
+        open_service_dialog(
+            &window,
+            Some(&service),
+            None,
+            None,
+            &workspaces,
+            &active_ws_id,
+            move |action| {
+                let mut c = ctrl.borrow_mut();
+                match action {
+                    ServiceDialogAction::Save(form) => {
+                        if let Ok(prev_url) = c.state.update_service(
+                            &svc_id,
+                            ServiceUpdate {
+                                name: &form.name,
+                                raw_url: &form.url,
+                                workspace_id: &form.workspace_id,
+                                color: &form.color,
+                                initials: &form.initials,
+                                muted: form.muted,
+                            },
+                        ) {
+                            if let Some(updated) =
+                                c.state.services.iter().find(|s| s.id == svc_id).cloned()
+                            {
+                                c.pool.update_title_and_url(&updated, &prev_url);
+                            }
+                            c.save_and_render();
+                        }
+                    }
+                    ServiceDialogAction::Delete => {
+                        if c.state.delete_service(&svc_id).is_ok() {
+                            c.pool.destroy_service(&svc_id);
+                            c.save_and_render();
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    pub(super) fn open_workspace_modal(ctrl: &Rc<RefCell<Self>>, existing: Option<Workspace>) {
+        let (window, can_delete) = {
+            let c = ctrl.borrow();
+            (c.window.clone(), c.state.workspaces.len() > 1)
+        };
+        let existing_id = existing.as_ref().map(|ws| ws.id.clone());
+        let ctrl = Rc::clone(ctrl);
+        open_workspace_dialog(&window, existing.as_ref(), can_delete, move |action| {
+            let mut c = ctrl.borrow_mut();
+            match action {
+                WorkspaceDialogAction::Save { name, color, icon } => {
+                    let res = if let Some(ref id) = existing_id {
+                        c.state.update_workspace(id, &name, &color, &icon)
+                    } else {
+                        c.state
+                            .create_workspace(&name, &color, &icon, new_id)
+                            .map(|_| ())
+                    };
+                    if res.is_ok() {
+                        c.save_and_render();
+                    }
+                }
+                WorkspaceDialogAction::Delete => {
+                    if let Some(ref id) = existing_id {
+                        if c.state.delete_workspace(id).is_ok() {
+                            c.save_and_render();
+                        }
+                    }
+                }
+            }
+        });
+    }
+}

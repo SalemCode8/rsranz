@@ -1,0 +1,288 @@
+use std::rc::Rc;
+
+use gtk::glib;
+use gtk::prelude::*;
+
+use super::AppController;
+use crate::domain::types::{ServiceItem, ThemeMode};
+use crate::ui::favicon::{apply_inline_css, build_favicon_area, sanitize_css_color};
+use crate::ui::icons::{
+    build_colored_icon, build_icon, build_workspace_badge, icon_row_button, workspace_icon, Icon,
+};
+
+impl AppController {
+    pub(super) fn render_workspace_switcher(&mut self) {
+        for child in self.workspace_btn_box.children() {
+            self.workspace_btn_box.remove(&child);
+        }
+        let Some(ctrl) = self.self_rc() else {
+            return;
+        };
+        let Some(active_ws) = self.state.active_workspace().cloned() else {
+            return;
+        };
+
+        let btn = gtk::Button::new();
+        btn.style_context().add_class("ws-trigger");
+        btn.set_tooltip_text(Some(&format!("Workspace: {}", active_ws.name)));
+
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        inner.set_halign(gtk::Align::Center);
+        inner.pack_start(
+            &build_colored_icon(workspace_icon(&active_ws.icon), 13, &active_ws.color),
+            false,
+            false,
+            0,
+        );
+        let short_name: String = active_ws.name.chars().take(4).collect();
+        let lbl = gtk::Label::new(Some(&short_name));
+        lbl.set_max_width_chars(4);
+        lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        lbl.style_context().add_class("ws-trigger-label");
+        inner.pack_start(&lbl, false, false, 0);
+        inner.pack_start(&build_icon(Icon::ChevronDown, 9), false, false, 0);
+        btn.add(&inner);
+
+        let workspaces = self.state.workspaces.clone();
+        let services = self.state.services.clone();
+        let active_id = active_ws.id.clone();
+        let is_dark = self.state.theme == ThemeMode::Dark;
+        btn.connect_clicked(move |anchor| {
+            let pop = gtk::Popover::new(Some(anchor));
+            if is_dark {
+                pop.style_context().add_class("theme-dark");
+            }
+            pop.set_position(gtk::PositionType::Right);
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            body.style_context().add_class("popover-body");
+            body.set_size_request(210, -1);
+
+            let heading = gtk::Label::new(Some("WORKSPACES"));
+            heading.set_halign(gtk::Align::Start);
+            heading.style_context().add_class("popover-heading");
+            body.pack_start(&heading, false, false, 0);
+
+            for ws in &workspaces {
+                let count = services.iter().filter(|s| s.workspace_id == ws.id).count();
+                let row_btn = gtk::Button::new();
+                row_btn.style_context().add_class("popover-row");
+                if ws.id == active_id {
+                    row_btn.style_context().add_class("is-active");
+                }
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                line.pack_start(&build_workspace_badge(&ws.icon, &ws.color, 24), false, false, 0);
+                let name = gtk::Label::new(Some(&ws.name));
+                name.set_halign(gtk::Align::Start);
+                let cnt = gtk::Label::new(Some(&count.to_string()));
+                cnt.style_context().add_class("header-subtitle");
+                line.pack_start(&name, true, true, 0);
+                line.pack_end(&cnt, false, false, 0);
+                row_btn.add(&line);
+
+                let ws_id = ws.id.clone();
+                let ctrl = Rc::clone(&ctrl);
+                let pop_weak = pop.downgrade();
+                row_btn.connect_clicked(move |_| {
+                    if let Some(p) = pop_weak.upgrade() {
+                        p.popdown();
+                    }
+                    let mut c = ctrl.borrow_mut();
+                    let _ = c.state.activate_workspace(&ws_id);
+                    c.save_and_render();
+                });
+                body.pack_start(&row_btn, false, false, 0);
+            }
+
+            body.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 2);
+
+            let new_btn = icon_row_button(Icon::Plus, 13, "New workspace");
+            new_btn.style_context().add_class("popover-row");
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let pop_weak = pop.downgrade();
+                new_btn.connect_clicked(move |_| {
+                    if let Some(p) = pop_weak.upgrade() {
+                        p.popdown();
+                    }
+                    AppController::open_workspace_modal(&ctrl, None);
+                });
+            }
+            body.pack_start(&new_btn, false, false, 0);
+
+            let edit_btn = icon_row_button(Icon::Edit, 13, &format!("Edit {}", active_ws.name));
+            edit_btn.style_context().add_class("popover-row");
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let ws_clone = active_ws.clone();
+                let pop_weak = pop.downgrade();
+                edit_btn.connect_clicked(move |_| {
+                    if let Some(p) = pop_weak.upgrade() {
+                        p.popdown();
+                    }
+                    AppController::open_workspace_modal(&ctrl, Some(ws_clone.clone()));
+                });
+            }
+            body.pack_start(&edit_btn, false, false, 0);
+
+            pop.add(&body);
+            pop.show_all();
+            pop.popup();
+        });
+
+        self.workspace_btn_box.pack_start(&btn, false, false, 0);
+        self.workspace_btn_box.show_all();
+    }
+
+    pub(super) fn render_rail(&mut self) {
+        for child in self.services_box.children() {
+            self.services_box.remove(&child);
+        }
+        let Some(ctrl) = self.self_rc() else {
+            return;
+        };
+
+        let runtime = self.pool.runtime_snapshot();
+        let ws_services: Vec<ServiceItem> = self
+            .state
+            .services_in_workspace(&self.state.active_workspace_id)
+            .into_iter()
+            .cloned()
+            .collect();
+
+        for service in ws_services {
+            let is_active = self.state.active_service_id.as_deref() == Some(&service.id);
+            let is_popped = self.state.is_popped_out(&service.id);
+            let is_hibernated = self.state.is_hibernated(&service.id);
+            let split_slot = if self.state.split.enabled {
+                if self.state.split.primary_id.as_deref() == Some(&service.id) {
+                    Some("A")
+                } else if self.state.split.secondary_id.as_deref() == Some(&service.id) {
+                    Some("B")
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let badge = runtime.get(&service.id).map(|m| m.badge).unwrap_or_default();
+
+            let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            slot.style_context().add_class("service-slot");
+
+            let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            bar.style_context().add_class("active-bar");
+            if is_active {
+                bar.style_context().add_class("is-active");
+            }
+            bar.set_valign(gtk::Align::Center);
+            slot.pack_start(&bar, false, false, 0);
+
+            let overlay = gtk::Overlay::new();
+            overlay.set_halign(gtk::Align::Center);
+
+            let tile = gtk::Button::new();
+            tile.style_context().add_class("service-tile");
+            if is_active {
+                tile.style_context().add_class("is-active");
+            }
+            if is_hibernated {
+                tile.style_context().add_class("is-hibernated");
+            }
+
+            let mut tooltip = service.name.clone();
+            if is_hibernated {
+                tooltip.push_str(" (hibernated)");
+            }
+            if is_popped {
+                tooltip.push_str(" (detached)");
+            }
+            tile.set_tooltip_text(Some(&tooltip));
+
+            if let Some(surface) = self.pool.favicon_for(&service.id) {
+                tile.add(&build_favicon_area(surface, 24));
+            } else {
+                let safe_color = sanitize_css_color(&service.color, "#0A84FF");
+                apply_inline_css(
+                    &tile,
+                    &format!("button {{ background-color: {safe_color}; background-image: none; }}"),
+                );
+                let mono = gtk::Label::new(Some(&service.initials));
+                mono.style_context().add_class("tile-monogram");
+                tile.add(&mono);
+            }
+
+            // Activate on left click.
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let svc_id = service.id.clone();
+                tile.connect_clicked(move |_| {
+                    let mut c = ctrl.borrow_mut();
+                    let _ = c.state.activate_service(&svc_id);
+                    if c.state.is_popped_out(&svc_id) {
+                        c.pool.focus_popout(&svc_id);
+                    }
+                    c.save_and_render();
+                });
+            }
+
+            // Context menu on right click.
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let svc_clone = service.clone();
+                tile.connect_button_press_event(move |_btn, event| {
+                    if event.button() == 3 {
+                        AppController::show_service_context_menu(&ctrl, &svc_clone);
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+
+            overlay.add(&tile);
+
+            if badge.direct > 0 {
+                let txt = if badge.direct > 99 {
+                    "99+".to_string()
+                } else {
+                    badge.direct.to_string()
+                };
+                let pill = gtk::Label::new(Some(&txt));
+                pill.style_context().add_class("badge-pill");
+                pill.set_halign(gtk::Align::End);
+                pill.set_valign(gtk::Align::Start);
+                overlay.add_overlay(&pill);
+                overlay.set_overlay_pass_through(&pill, true);
+            } else if badge.indirect {
+                let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                dot.style_context().add_class("badge-dot");
+                dot.set_halign(gtk::Align::End);
+                dot.set_valign(gtk::Align::Start);
+                overlay.add_overlay(&dot);
+                overlay.set_overlay_pass_through(&dot, true);
+            }
+
+            if let Some(slot_label) = split_slot {
+                let tag = gtk::Label::new(Some(slot_label));
+                tag.style_context().add_class("split-tag");
+                tag.set_halign(gtk::Align::Start);
+                tag.set_valign(gtk::Align::End);
+                overlay.add_overlay(&tag);
+                overlay.set_overlay_pass_through(&tag, true);
+            }
+
+            if is_popped {
+                let tag = gtk::Label::new(Some("↗"));
+                tag.style_context().add_class("popout-tag");
+                tag.set_halign(gtk::Align::End);
+                tag.set_valign(gtk::Align::End);
+                overlay.add_overlay(&tag);
+                overlay.set_overlay_pass_through(&tag, true);
+            }
+
+            slot.pack_start(&overlay, true, true, 0);
+            self.services_box.pack_start(&slot, false, false, 0);
+        }
+
+        self.services_box.show_all();
+    }
+}
