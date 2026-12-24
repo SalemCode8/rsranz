@@ -56,20 +56,33 @@ impl StateStore {
     }
 
     pub fn load(&self) -> AppState {
-        let path = self.state_path();
-        let Ok(raw) = fs::read_to_string(&path) else {
-            return AppState::initial();
-        };
-        let Ok(parsed) = serde_json::from_str::<AppState>(&raw) else {
-            return AppState::initial();
-        };
-        sanitize_loaded_state(parsed)
+        self.read_loadable().unwrap_or_else(AppState::initial)
+    }
+
+    fn read_loadable(&self) -> Option<AppState> {
+        let raw = fs::read_to_string(self.state_path()).ok()?;
+        sanitize_loaded_state(serde_json::from_str(&raw).ok()?)
+    }
+
+    fn back_up_unloadable(&self) -> Result<()> {
+        let target = self.state_path();
+        let exists = target
+            .try_exists()
+            .with_context(|| format!("check {}", target.display()))?;
+        if !exists || self.read_loadable().is_some() {
+            return Ok(());
+        }
+        let backup = target.with_file_name(format!("{STATE_FILE}.{}.bak", uuid::Uuid::new_v4()));
+        fs::rename(&target, &backup).with_context(|| {
+            format!("back up unloadable state {} to {}", target.display(), backup.display())
+        })
     }
 
     pub fn save(&self, state: &AppState) -> Result<()> {
         fs::create_dir_all(&self.base_dir)
             .with_context(|| format!("create {}", self.base_dir.display()))?;
         let serialized = serde_json::to_string_pretty(state).context("serialize app state")?;
+        self.back_up_unloadable()?;
         let target = self.state_path();
         let tmp = unique_temp_path(&target);
         fs::write(&tmp, serialized)
@@ -135,6 +148,84 @@ mod tests {
         let state = store.load();
         assert_eq!(state.workspaces.len(), 1);
         assert!(state.services.is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn dir_entries(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).collect()
+    }
+
+    fn backup_contents(store: &StateStore, dir: &Path) -> Vec<Vec<u8>> {
+        dir_entries(dir)
+            .into_iter()
+            .filter(|path| *path != store.state_path())
+            .map(|path| fs::read(path).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn save_preserves_unloadable_state_byte_for_byte() {
+        let mut newer = AppState::initial();
+        newer.version = 2;
+        let mut no_workspaces = AppState::initial();
+        no_workspaces.workspaces.clear();
+        let cases = [
+            ("corrupt json", b"{broken json\r\n".to_vec()),
+            ("not utf-8", vec![0xff, 0x00, 0xfe]),
+            ("unknown version", serde_json::to_vec(&newer).unwrap()),
+            ("no workspaces", serde_json::to_vec(&no_workspaces).unwrap()),
+        ];
+        for (case, original) in cases {
+            let dir = temp_dir();
+            let store = StateStore::with_base_dir(&dir);
+            fs::write(store.state_path(), &original).unwrap();
+            let state = store.load();
+            store.save(&state).unwrap();
+            assert_eq!(backup_contents(&store, &dir), [original], "{case}");
+            assert_eq!(store.load(), state, "{case}");
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn save_keeps_one_backup_per_corruption() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        for raw in ["{first", "{second"] {
+            fs::write(store.state_path(), raw).unwrap();
+            store.save(&store.load()).unwrap();
+        }
+        let mut backups = backup_contents(&store, &dir);
+        backups.sort();
+        assert_eq!(backups, [b"{first".to_vec(), b"{second".to_vec()]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_makes_no_backup_on_first_run_or_repeated_saves() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        for _ in 0..3 {
+            store.save(&store.load()).unwrap();
+            assert_eq!(dir_entries(&dir), [store.state_path()]);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_fails_and_keeps_original_when_backup_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        fs::write(store.state_path(), "{broken json").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = store.save(&AppState::initial());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = result.unwrap_err().to_string();
+        assert!(err.starts_with("back up unloadable state"), "{err}");
+        assert_eq!(fs::read(store.state_path()).unwrap(), b"{broken json");
+        assert_eq!(dir_entries(&dir), [store.state_path()]);
         let _ = fs::remove_dir_all(dir);
     }
 }

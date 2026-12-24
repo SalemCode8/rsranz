@@ -577,9 +577,9 @@ impl AppState {
     }
 }
 
-pub fn sanitize_loaded_state(raw: AppState) -> AppState {
+pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
     if raw.version != 1 || raw.workspaces.is_empty() {
-        return AppState::initial();
+        return None;
     }
 
     let mut workspaces = Vec::new();
@@ -600,7 +600,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> AppState {
         });
     }
     if workspaces.is_empty() {
-        return AppState::initial();
+        return None;
     }
 
     let default_ws = workspaces[0].id.clone();
@@ -692,7 +692,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> AppState {
     if !state.split_is_valid() {
         state.disable_split();
     }
-    state
+    Some(state)
 }
 
 #[cfg(test)]
@@ -829,11 +829,11 @@ mod tests {
         let mut state = AppState::initial_with_id(&mut make_id);
         assert_eq!(state.theme, ThemeMode::Light);
         assert_eq!(state.toggle_theme(), ThemeMode::Dark);
-        assert_eq!(sanitize_loaded_state(state.clone()).theme, ThemeMode::Dark);
+        assert_eq!(sanitize_loaded_state(state.clone()).unwrap().theme, ThemeMode::Dark);
         assert_eq!(state.toggle_theme(), ThemeMode::Light);
         state.workspaces[0].icon = "unknown-icon".to_string();
         assert_eq!(
-            sanitize_loaded_state(state).workspaces[0].icon,
+            sanitize_loaded_state(state).unwrap().workspaces[0].icon,
             DEFAULT_WORKSPACE_ICON
         );
     }

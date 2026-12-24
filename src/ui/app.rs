@@ -252,7 +252,9 @@ impl AppController {
     }
 
     fn persist(&self) {
-        let _ = self.store.save(&self.state);
+        if let Err(err) = self.store.save(&self.state) {
+            eprintln!("Failed to save Switchboard state: {err:#}");
+        }
     }
 
     fn save_and_render(&mut self) {
