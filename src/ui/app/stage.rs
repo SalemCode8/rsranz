@@ -11,6 +11,12 @@ impl AppController {
     pub(super) fn render_stage(&mut self) {
         // Clear stage containers WITHOUT destroying live WebViews (pool keeps Rc refs).
         for child in self.stage_box.children() {
+            // Removing the split Paned destroys it along with any WebView still inside.
+            if let Some(paned) = child.downcast_ref::<gtk::Paned>() {
+                for view in paned.children() {
+                    paned.remove(&view);
+                }
+            }
             self.stage_box.remove(&child);
         }
 
