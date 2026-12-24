@@ -309,6 +309,10 @@ impl WebViewPool {
         self.runtime.borrow_mut().remove(service_id);
     }
 
+    pub fn data_manager(&self, service_id: &str) -> Option<WebsiteDataManager> {
+        self.views.get(service_id)?.website_data_manager()
+    }
+
     pub fn reload(&self, service_id: &str) {
         if let Some(view) = self.views.get(service_id) {
             view.reload();

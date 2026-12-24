@@ -221,7 +221,9 @@ pub fn open_magic_bar(
                 if let Some(w) = win_weak.upgrade() {
                     w.close();
                 }
-                on_execute(chosen);
+                // Runs after the close, which GTK drops if the action has opened a modal dialog.
+                let on_execute = Rc::clone(&on_execute);
+                glib::idle_add_local_once(move || on_execute(chosen));
             }
         }
     };
@@ -351,6 +353,7 @@ fn build_item_icon(
         MagicBarAction::WakeService(_) => Icon::Wake,
         MagicBarAction::ToggleMute(_) => Icon::VolumeOff,
         MagicBarAction::ReloadService(_) => Icon::Reload,
+        MagicBarAction::OpenSettings => Icon::Settings,
         MagicBarAction::ToggleTheme => {
             if is_dark {
                 Icon::Sun

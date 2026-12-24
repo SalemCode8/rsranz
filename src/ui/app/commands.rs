@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -6,9 +7,51 @@ use gtk::prelude::*;
 use super::AppController;
 use crate::domain::magic_bar::{MagicBarAction, MagicBarItem};
 use crate::domain::types::ShellCommand;
+use crate::platform::uri::{parse_link, LinkRequest};
 use crate::ui::magic_bar::open_magic_bar;
 
+fn open_dialog() -> Option<gtk::Window> {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|top| top.downcast::<gtk::Window>().ok())
+        .find(|win| win.is_modal() && win.is_visible())
+}
+
 impl AppController {
+    pub(super) fn open_link(ctrl: &Rc<RefCell<Self>>, link: &str) {
+        // The link may have started the app with "Start minimized" on.
+        ctrl.borrow().window.present();
+        if let Err(reason) = Self::follow_link(ctrl, link) {
+            let _ = writeln!(std::io::stderr(), "Ignored a switchboard:// link: {reason}");
+        }
+    }
+
+    fn follow_link(ctrl: &Rc<RefCell<Self>>, link: &str) -> Result<(), String> {
+        match parse_link(link).map_err(|err| err.to_string())? {
+            LinkRequest::Open(target) => {
+                let mut c = ctrl.borrow_mut();
+                let id = target.resolve(&c.state).map(|s| s.id.clone());
+                let id = id.ok_or("no such service")?;
+                c.state.activate_service(&id).map_err(|err| err.to_string())?;
+                if c.state.is_popped_out(&id) {
+                    c.pool.focus_popout(&id);
+                }
+                c.save_and_render();
+            }
+            LinkRequest::Add { url, name } => {
+                if open_dialog().is_some() {
+                    return Err("another dialog is open".to_string());
+                }
+                AppController::open_add_service_modal(ctrl, name, Some(url));
+                // Nothing focused: an Enter typed elsewhere must not confirm the dialog.
+                if let Some(dialog) = open_dialog() {
+                    dialog.set_focus(None::<&gtk::Widget>);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn toggle_magic_bar(ctrl: &Rc<RefCell<Self>>) {
         let existing = ctrl.borrow_mut().magic_bar_win.take();
         if let Some(win) = existing {
@@ -144,6 +187,7 @@ impl AppController {
                 }
             }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
+            MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();
                 c.state.toggle_theme();

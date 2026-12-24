@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Switchboard
+Comment=Keep all your web services in one window
+Exec=switchboard %u
+Icon=switchboard-native
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupNotify=true
+StartupWMClass=switchboard
+MimeType=x-scheme-handler/switchboard;

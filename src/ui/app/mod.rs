@@ -4,19 +4,23 @@ mod modals;
 mod rail;
 mod stage;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
+use std::time::Duration;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, gio, glib};
 
-use crate::domain::types::{AppState, ThemeMode, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH};
+use crate::domain::types::{
+    AppState, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+};
 use crate::persistence::StateStore;
 use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
 
 const MAX_RECENT: usize = 12;
+const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
 
 pub struct AppController {
     store: StateStore,
@@ -32,17 +36,39 @@ pub struct AppController {
     magic_bar_win: Option<gtk::Window>,
     self_ref: Option<Rc<RefCell<AppController>>>,
     last_active_service: Option<String>,
+    // Size and state the window was last seen with; the size is the one it has unmaximized.
+    seen_geometry: Option<WindowGeometry>,
+}
+
+fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
+    // Window managers place a new window on the monitor that has the pointer.
+    let work_area = gdk::Display::default()
+        .and_then(|display| {
+            let (_, x, y) = display.default_seat()?.pointer()?.position();
+            display.monitor_at_point(x, y)
+        })
+        .map(|monitor| monitor.workarea());
+    let (max_width, max_height) =
+        work_area.map_or((i32::MAX, i32::MAX), |area| (area.width(), area.height()));
+    window.set_default_size(geometry.width.min(max_width), geometry.height.min(max_height));
+    window.set_size_request(
+        WINDOW_MIN_WIDTH.min(max_width),
+        WINDOW_MIN_HEIGHT.min(max_height),
+    );
+    if geometry.maximized {
+        window.maximize();
+    }
 }
 
 pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let store = StateStore::from_env();
     let initial_state = store.load();
     let last_active_service = initial_state.active_service_id.clone();
+    let start_minimized = initial_state.settings.start_minimized;
 
     let window = gtk::ApplicationWindow::new(app);
     window.set_title("Switchboard");
-    window.set_default_size(1280, 820);
-    window.set_size_request(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
+    restore_geometry(&window, &initial_state.window);
 
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.style_context().add_class("app-root");
@@ -86,6 +112,11 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     theme_btn.set_halign(gtk::Align::Center);
     theme_btn.style_context().add_class("rail-search-btn");
     rail.pack_start(&theme_btn, false, false, 2);
+
+    let settings_btn = icon_button(Icon::Settings, 15, None, Some("Settings"));
+    settings_btn.set_halign(gtk::Align::Center);
+    settings_btn.style_context().add_class("rail-search-btn");
+    rail.pack_start(&settings_btn, false, false, 2);
 
     root.pack_start(&rail, false, false, 0);
 
@@ -169,6 +200,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         magic_bar_win: None,
         self_ref: None,
         last_active_service,
+        seen_geometry: None,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
@@ -196,6 +228,13 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         });
     }
 
+    {
+        let ctrl = Rc::clone(&controller);
+        settings_btn.connect_clicked(move |_| {
+            AppController::open_settings_modal(&ctrl);
+        });
+    }
+
     // Window-level shortcuts when shell chrome has focus.
     {
         let ctrl = Rc::clone(&controller);
@@ -206,6 +245,58 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    // GTK can emit these events while the controller is borrowed, so they only arm a timer. The
+    // timer reads the settled window, whatever order the size and state events arrived in.
+    {
+        let ctrl = Rc::downgrade(&controller);
+        let latest = Rc::new(Cell::new(0u32));
+        let schedule_save = move || {
+            let ticket = latest.get().wrapping_add(1);
+            latest.set(ticket);
+            let ctrl = ctrl.clone();
+            let latest = Rc::clone(&latest);
+            glib::timeout_add_local_once(GEOMETRY_SETTLE, move || {
+                if latest.get() != ticket {
+                    return;
+                }
+                if let Some(ctrl) = ctrl.upgrade() {
+                    if let Ok(mut c) = ctrl.try_borrow_mut() {
+                        c.save_geometry();
+                    }
+                }
+            });
+        };
+        let on_state = schedule_save.clone();
+        window.connect_configure_event(move |_, _| {
+            schedule_save();
+            false
+        });
+        window.connect_window_state_event(move |_, _| {
+            on_state();
+            glib::Propagation::Proceed
+        });
+    }
+    {
+        let ctrl = Rc::clone(&controller);
+        window.connect_delete_event(move |_, _| {
+            if let Ok(mut c) = ctrl.try_borrow_mut() {
+                c.save_geometry();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    {
+        let ctrl = Rc::downgrade(&controller);
+        let open_link = gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
+        open_link.connect_activate(move |_, link| {
+            if let (Some(ctrl), Some(link)) = (ctrl.upgrade(), link.and_then(|l| l.str())) {
+                AppController::open_link(&ctrl, link);
+            }
+        });
+        app.add_action(&open_link);
     }
 
     // Graceful teardown.
@@ -220,8 +311,15 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     }
 
     controller.borrow_mut().render_all();
-    window.show_all();
-    window.present();
+    if start_minimized {
+        window.iconify();
+        window.show_all();
+        // Some window managers ignore the initial state, so ask again once the window is mapped.
+        window.iconify();
+    } else {
+        window.show_all();
+        window.present();
+    }
     window
 }
 
@@ -250,6 +348,38 @@ impl AppController {
         if let Err(err) = self.store.save(&self.state) {
             // eprintln! panics when stderr is unwritable, which would abort the app here.
             let _ = writeln!(std::io::stderr(), "Failed to save Switchboard state: {err:#}");
+        }
+    }
+
+    fn save_geometry(&mut self) {
+        // self_ref is cleared at teardown.
+        if self.self_ref.is_none() {
+            return;
+        }
+        let Some(state) = self.window.window().map(|surface| surface.state()) else {
+            return;
+        };
+        if state.intersects(gdk::WindowState::WITHDRAWN | gdk::WindowState::FULLSCREEN) {
+            return;
+        }
+        let maximized = state.contains(gdk::WindowState::MAXIMIZED);
+        let (width, height) = match &self.seen_geometry {
+            _ if !maximized => self.window.size(),
+            Some(seen) => (seen.width, seen.height),
+            None => self.window.default_size(),
+        };
+        let now = WindowGeometry {
+            width,
+            height,
+            maximized,
+        };
+        let Some(before) = self.seen_geometry.replace(now.clone()) else {
+            return;
+        };
+        let next = self.state.window.after_change(&before, &now);
+        if next != self.state.window {
+            self.state.window = next;
+            self.persist();
         }
     }
 
