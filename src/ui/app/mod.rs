@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 
 use crate::domain::types::{
     AppState, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
@@ -274,6 +274,17 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             }
             glib::Propagation::Proceed
         });
+    }
+
+    {
+        let ctrl = Rc::downgrade(&controller);
+        let open_link = gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
+        open_link.connect_activate(move |_, link| {
+            if let (Some(ctrl), Some(link)) = (ctrl.upgrade(), link.and_then(|l| l.str())) {
+                AppController::open_link(&ctrl, link);
+            }
+        });
+        app.add_action(&open_link);
     }
 
     // Graceful teardown.
