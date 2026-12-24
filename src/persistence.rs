@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -15,6 +16,7 @@ pub struct SessionPaths {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub favicon_dir: PathBuf,
+    pub cookie_file: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -57,10 +59,34 @@ impl StateStore {
     pub fn session_paths(&self, service_id: &str) -> SessionPaths {
         let root = self.base_dir.join("sessions").join(service_id);
         SessionPaths {
+            cookie_file: root.join("data/cookies.sqlite"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             favicon_dir: root.join("favicons"),
         }
+    }
+
+    /// Creates the folders of a session. The data folder holds logins, so only its owner may open it.
+    pub fn create_session(&self, service_id: &str) -> io::Result<SessionPaths> {
+        let paths = self.session_paths(service_id);
+        for dir in [&paths.data_dir, &paths.cache_dir, &paths.favicon_dir] {
+            fs::create_dir_all(dir)?;
+        }
+        fs::set_permissions(&paths.data_dir, fs::Permissions::from_mode(0o700))?;
+        Ok(paths)
+    }
+
+    pub fn remove_cookies(&self, service_id: &str) -> io::Result<()> {
+        let file = self.session_paths(service_id).cookie_file;
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            let mut path = file.clone().into_os_string();
+            path.push(suffix);
+            match fs::remove_file(path) {
+                Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn load(&self) -> AppState {
@@ -235,8 +261,6 @@ mod tests {
 
     #[test]
     fn save_fails_and_keeps_original_when_backup_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = temp_dir();
         let store = StateStore::with_base_dir(&dir);
         fs::write(store.state_path(), "{broken json").unwrap();
@@ -252,8 +276,6 @@ mod tests {
 
     #[test]
     fn save_fails_and_keeps_valid_state_that_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = temp_dir();
         let store = StateStore::with_base_dir(&dir);
         store.save(&AppState::initial()).unwrap();
@@ -281,8 +303,6 @@ mod tests {
 
     #[test]
     fn save_backs_up_state_that_became_loadable_after_load() {
-        use std::os::unix::fs::PermissionsExt;
-
         let good = serde_json::to_vec(&AppState::initial()).unwrap();
 
         let dir = temp_dir();
@@ -360,6 +380,36 @@ mod tests {
             store.save(&state).unwrap();
             assert_eq!(dir_entries(&dir), [store.state_path()]);
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn session_data_is_private_even_when_the_folder_already_existed() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        let data = store.session_paths("svc").data_dir;
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = store.create_session("svc").unwrap();
+        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(paths.cache_dir.is_dir() && paths.favicon_dir.is_dir());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remove_cookies_deletes_the_database_files_of_that_service_only() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.remove_cookies("never-opened").unwrap();
+        for id in ["gone", "kept"] {
+            let paths = store.create_session(id).unwrap();
+            fs::write(&paths.cookie_file, "db").unwrap();
+            fs::write(paths.data_dir.join("cookies.sqlite-wal"), "wal").unwrap();
+            fs::write(paths.data_dir.join("other"), "x").unwrap();
+        }
+        store.remove_cookies("gone").unwrap();
+        assert_eq!(dir_entries(&store.session_paths("gone").data_dir).len(), 1);
+        assert_eq!(dir_entries(&store.session_paths("kept").data_dir).len(), 3);
         let _ = fs::remove_dir_all(dir);
     }
 }

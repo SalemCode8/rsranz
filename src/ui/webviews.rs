@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::Write;
 use std::rc::Rc;
 
 use gtk::cairo;
@@ -8,9 +9,9 @@ use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use webkit2gtk::{
-    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt,
-    PolicyDecisionType, SettingsExt, URIRequestExt, WebContext, WebContextExt, WebView,
-    WebViewExt, WebsiteDataManager,
+    CookieManagerExt, CookiePersistentStorage, LoadEvent, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt,
+    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 use crate::domain::badge::parse_title_badge;
@@ -68,14 +69,27 @@ impl WebViewPool {
         }
 
         let paths = self.store.session_paths(&service.id);
-        let _ = std::fs::create_dir_all(&paths.data_dir);
-        let _ = std::fs::create_dir_all(&paths.cache_dir);
-        let _ = std::fs::create_dir_all(&paths.favicon_dir);
+        let session = self.store.create_session(&service.id);
 
         let data_manager = WebsiteDataManager::builder()
             .base_data_directory(paths.data_dir.to_string_lossy().as_ref())
             .base_cache_directory(paths.cache_dir.to_string_lossy().as_ref())
             .build();
+
+        match session {
+            Ok(_) => {
+                if let Some(cookies) = data_manager.cookie_manager() {
+                    cookies.set_persistent_storage(
+                        paths.cookie_file.to_string_lossy().as_ref(),
+                        CookiePersistentStorage::Sqlite,
+                    );
+                }
+            }
+            // Logins must not be written where other users could read them.
+            Err(err) => {
+                let _ = writeln!(std::io::stderr(), "Logins will not be saved: {err}");
+            }
+        }
 
         let context = WebContext::with_website_data_manager(&data_manager);
         context.set_favicon_database_directory(Some(paths.favicon_dir.to_string_lossy().as_ref()));
@@ -305,6 +319,9 @@ impl WebViewPool {
 
     pub fn destroy_service(&mut self, service_id: &str) {
         self.hibernate(service_id);
+        if let Err(err) = self.store.remove_cookies(service_id) {
+            let _ = writeln!(std::io::stderr(), "Could not remove saved logins: {err}");
+        }
         self.favicons.remove(service_id);
         self.runtime.borrow_mut().remove(service_id);
     }
