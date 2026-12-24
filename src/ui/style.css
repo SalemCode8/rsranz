@@ -319,6 +319,10 @@ window {
   background-color: #dce3ec;
 }
 
+.btn-secondary:disabled {
+  opacity: 0.45;
+}
+
 .btn-danger {
   background-color: #fee2e2;
   background-image: none;

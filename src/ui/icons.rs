@@ -11,6 +11,7 @@ pub enum Icon {
     Search,
     Moon,
     Sun,
+    Settings,
     Split,
     ExitSplit,
     Swap,
@@ -92,6 +93,18 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
                 cr.move_to(12.0 + cos * 7.2, 12.0 + sin * 7.2);
                 cr.line_to(12.0 + cos * 9.8, 12.0 + sin * 9.8);
             }
+        }
+        Icon::Settings => {
+            cr.arc(12.0, 12.0, 3.0, 0.0, 2.0 * PI);
+            cr.new_sub_path();
+            for i in 0..8 {
+                let tooth = f64::from(i) * (PI / 4.0);
+                for (offset, radius) in [(-0.27, 7.0), (-0.17, 9.7), (0.17, 9.7), (0.27, 7.0)] {
+                    let (sin, cos) = (tooth + offset).sin_cos();
+                    cr.line_to(12.0 + cos * radius, 12.0 + sin * radius);
+                }
+            }
+            cr.close_path();
         }
         Icon::Split => {
             rounded_rect(cr, 3.0, 4.0, 18.0, 16.0, 2.5);

@@ -6,9 +6,12 @@ use gtk::prelude::*;
 use super::AppController;
 use crate::domain::state::{new_id, ServiceUpdate};
 use crate::domain::types::{ServiceItem, Workspace};
+use crate::platform::autostart;
+use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
     open_service_dialog, open_workspace_dialog, ServiceDialogAction, WorkspaceDialogAction,
 };
+use crate::ui::settings::{open_settings_dialog, SettingChange};
 
 impl AppController {
     pub(super) fn show_service_context_menu(ctrl: &Rc<RefCell<Self>>, service: &ServiceItem) {
@@ -228,6 +231,42 @@ impl AppController {
                             c.save_and_render();
                         }
                     }
+                }
+            },
+        );
+    }
+
+    pub(super) fn open_settings_modal(ctrl: &Rc<RefCell<Self>>) {
+        let (window, start_minimized, diagnostics_page) = {
+            let c = ctrl.borrow();
+            let live = Rc::clone(ctrl);
+            let page = build_diagnostics_page(&c.store, &c.state, move |id| {
+                live.borrow().pool.data_manager(id)
+            });
+            (c.window.clone(), c.state.settings.start_minimized, page)
+        };
+        let launch_at_login = autostart::is_enabled().unwrap_or(false);
+        let ctrl = Rc::clone(ctrl);
+        open_settings_dialog(
+            &window,
+            launch_at_login,
+            start_minimized,
+            &diagnostics_page,
+            move |change| match change {
+                SettingChange::LaunchAtLogin(true) => {
+                    autostart::enable().map_err(|err| err.to_string())
+                }
+                SettingChange::LaunchAtLogin(false) => {
+                    autostart::disable().map_err(|err| err.to_string())
+                }
+                SettingChange::StartMinimized(value) => {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.settings.start_minimized = value;
+                    let saved = c.store.save(&c.state);
+                    if saved.is_err() {
+                        c.state.settings.start_minimized = !value;
+                    }
+                    saved.map_err(|err| format!("Cannot save this setting: {}", err.root_cause()))
                 }
             },
         );

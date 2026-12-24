@@ -43,6 +43,7 @@ pub enum MagicBarAction {
     ToggleMute(String),
     ReloadService(String),
     ToggleTheme,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -378,6 +379,24 @@ pub fn build_magic_bar_items(
             shortcut: None,
             status_tag: None,
             action: MagicBarAction::ToggleTheme,
+        },
+        MagicBarItem {
+            id: "act:settings".to_string(),
+            group: MagicBarGroup::Actions,
+            title: "Settings".to_string(),
+            subtitle: "Startup options, diagnostics and storage".to_string(),
+            keywords: vec![
+                "preferences".to_string(),
+                "launch at login".to_string(),
+                "start minimized".to_string(),
+                "clear cache".to_string(),
+            ],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: None,
+            status_tag: None,
+            action: MagicBarAction::OpenSettings,
         },
     ];
 
@@ -897,5 +916,18 @@ mod tests {
         let unsafe_js =
             build_magic_bar_items(&state, &HashMap::new(), &[], "javascript:alert(1)");
         assert!(!unsafe_js.items.iter().any(|i| i.id == "act:quick-add-url"));
+    }
+
+    #[test]
+    fn settings_action_is_found_by_name_and_by_what_it_contains() {
+        let mut make_id = seq_id();
+        let state = AppState::initial_with_id(&mut make_id);
+        for query in [">", "settings", ">preferences", ">diagnostics"] {
+            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            assert!(
+                res.items.iter().any(|i| i.action == MagicBarAction::OpenSettings),
+                "{query}"
+            );
+        }
     }
 }

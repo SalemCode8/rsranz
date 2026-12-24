@@ -353,6 +353,7 @@ fn build_item_icon(
         MagicBarAction::WakeService(_) => Icon::Wake,
         MagicBarAction::ToggleMute(_) => Icon::VolumeOff,
         MagicBarAction::ReloadService(_) => Icon::Reload,
+        MagicBarAction::OpenSettings => Icon::Settings,
         MagicBarAction::ToggleTheme => {
             if is_dark {
                 Icon::Sun

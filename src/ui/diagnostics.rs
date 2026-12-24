@@ -85,10 +85,12 @@ pub fn build_diagnostics_page(
          Sign-ins, site data and offline files stay.",
     );
     note.set_line_wrap(true);
+    note.set_max_width_chars(60);
     root.pack_start(&note, false, false, 0);
 
     let status = text_label("");
     status.set_line_wrap(true);
+    status.set_max_width_chars(60);
     root.pack_start(&status, false, false, 0);
 
     let export = gtk::Button::with_label("Export report…");

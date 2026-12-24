@@ -187,6 +187,7 @@ impl AppController {
                 }
             }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
+            MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();
                 c.state.toggle_theme();

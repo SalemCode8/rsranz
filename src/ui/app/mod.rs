@@ -113,6 +113,11 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     theme_btn.style_context().add_class("rail-search-btn");
     rail.pack_start(&theme_btn, false, false, 2);
 
+    let settings_btn = icon_button(Icon::Settings, 15, None, Some("Settings"));
+    settings_btn.set_halign(gtk::Align::Center);
+    settings_btn.style_context().add_class("rail-search-btn");
+    rail.pack_start(&settings_btn, false, false, 2);
+
     root.pack_start(&rail, false, false, 0);
 
     // Right main column: whisper-thin 36px header strip + stage.
@@ -220,6 +225,13 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             let mut c = ctrl.borrow_mut();
             c.state.toggle_theme();
             c.save_and_render();
+        });
+    }
+
+    {
+        let ctrl = Rc::clone(&controller);
+        settings_btn.connect_clicked(move |_| {
+            AppController::open_settings_modal(&ctrl);
         });
     }
 

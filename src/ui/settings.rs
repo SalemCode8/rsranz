@@ -13,7 +13,7 @@ pub fn open_settings_dialog(
     parent: &gtk::ApplicationWindow,
     launch_at_login: bool,
     start_minimized: bool,
-    extra_page: Option<(&str, gtk::Widget)>,
+    diagnostics_page: &gtk::Widget,
     on_change: impl Fn(SettingChange) -> Result<(), String> + 'static,
 ) {
     let dialog = gtk::Dialog::with_buttons(
@@ -83,18 +83,14 @@ pub fn open_settings_dialog(
     add_switch("Start minimized", start_minimized, SettingChange::StartMinimized);
     general.pack_start(&error_label, false, false, 0);
 
-    if let Some((title, page)) = extra_page {
-        let stack = gtk::Stack::new();
-        stack.add_titled(&general, "general", "General");
-        stack.add_titled(&page, "extra", title);
-        let switcher = gtk::StackSwitcher::new();
-        switcher.set_halign(gtk::Align::Center);
-        switcher.set_stack(Some(&stack));
-        body.pack_start(&switcher, false, false, 0);
-        body.pack_start(&stack, true, true, 0);
-    } else {
-        body.pack_start(&general, true, true, 0);
-    }
+    let stack = gtk::Stack::new();
+    stack.add_titled(&general, "general", "General");
+    stack.add_titled(diagnostics_page, "diagnostics", "Diagnostics & storage");
+    let switcher = gtk::StackSwitcher::new();
+    switcher.set_halign(gtk::Align::Center);
+    switcher.set_stack(Some(&stack));
+    body.pack_start(&switcher, false, false, 0);
+    body.pack_start(&stack, true, true, 0);
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_margin_top(6);
