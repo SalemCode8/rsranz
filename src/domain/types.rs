@@ -125,6 +125,21 @@ impl Default for WindowGeometry {
     }
 }
 
+impl WindowGeometry {
+    /// The geometry to save after the window went from `before` to `now`. A window may open with
+    /// another size than the saved one, for example on a small screen, so only changes count.
+    pub fn after_change(&self, before: &Self, now: &Self) -> Self {
+        let mut saved = self.clone();
+        if now.maximized != before.maximized {
+            saved.maximized = now.maximized;
+        }
+        if (now.width, now.height) != (before.width, before.height) {
+            (saved.width, saved.height) = (now.width, now.height);
+        }
+        saved
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -354,5 +369,36 @@ mod tests {
     fn normalize_workspace_icon_lowercases_valid_and_falls_back_on_unknown() {
         assert_eq!(normalize_workspace_icon(" Code "), "code");
         assert_eq!(normalize_workspace_icon("invalid"), DEFAULT_WORKSPACE_ICON);
+    }
+
+    fn geometry(width: i32, height: i32, maximized: bool) -> WindowGeometry {
+        WindowGeometry {
+            width,
+            height,
+            maximized,
+        }
+    }
+
+    #[test]
+    fn saved_geometry_ignores_a_window_that_only_opened_differently() {
+        let saved = geometry(3000, 2000, true);
+        let opened = geometry(1024, 660, false);
+        assert_eq!(saved.after_change(&opened, &opened), saved);
+    }
+
+    #[test]
+    fn saved_geometry_follows_a_resize() {
+        let saved = geometry(3000, 2000, false);
+        let resized = geometry(950, 660, false);
+        assert_eq!(saved.after_change(&geometry(1024, 660, false), &resized), resized);
+    }
+
+    #[test]
+    fn saved_geometry_keeps_its_size_when_only_maximized_changes() {
+        let (normal, maximized) = (geometry(1024, 660, false), geometry(1024, 660, true));
+        let saved = geometry(3000, 2000, false);
+        let saved_maximized = saved.after_change(&normal, &maximized);
+        assert_eq!(saved_maximized, geometry(3000, 2000, true));
+        assert_eq!(saved_maximized.after_change(&maximized, &normal), saved);
     }
 }
