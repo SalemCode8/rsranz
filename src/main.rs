@@ -1,5 +1,6 @@
 mod domain;
 mod persistence;
+mod platform;
 mod ui;
 
 use gtk::gdk;

@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use super::types::{
-    derive_initials, normalize_service_url, normalize_workspace_icon, AppState, DomainError,
-    ServiceItem, SplitState, ThemeMode, Workspace, DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO,
-    SPLIT_MIN_RATIO, WORKSPACE_COLORS,
+    derive_initials, normalize_service_url, normalize_workspace_icon, AppSettings, AppState,
+    DomainError, ServiceItem, SplitState, ThemeMode, WindowGeometry, Workspace,
+    DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO, SPLIT_MIN_RATIO, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    WORKSPACE_COLORS,
 };
 
 pub fn new_id() -> String {
@@ -72,6 +73,8 @@ impl AppState {
             popped_out_ids: Vec::new(),
             hibernated_ids: Vec::new(),
             theme: ThemeMode::default(),
+            window: WindowGeometry::default(),
+            settings: AppSettings::default(),
         }
     }
 
@@ -688,6 +691,12 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
         popped_out_ids,
         hibernated_ids,
         theme: raw.theme,
+        window: WindowGeometry {
+            width: raw.window.width.max(WINDOW_MIN_WIDTH),
+            height: raw.window.height.max(WINDOW_MIN_HEIGHT),
+            ..raw.window
+        },
+        settings: raw.settings,
     };
     if !state.split_is_valid() {
         state.disable_split();
@@ -836,5 +845,29 @@ mod tests {
             sanitize_loaded_state(state).unwrap().workspaces[0].icon,
             DEFAULT_WORKSPACE_ICON
         );
+    }
+
+    #[test]
+    fn window_and_settings_default_for_older_files_and_survive_sanitize() {
+        let mut state = AppState::initial();
+        state.window = WindowGeometry { width: 1500, height: 910, maximized: true };
+        state.settings.start_minimized = true;
+        let kept = sanitize_loaded_state(state.clone()).unwrap();
+        assert_eq!(kept.window, state.window);
+        assert_eq!(kept.settings, state.settings);
+
+        let mut older = serde_json::to_value(&state).unwrap();
+        older.as_object_mut().unwrap().retain(|key, _| key != "window" && key != "settings");
+        let loaded = sanitize_loaded_state(serde_json::from_value(older).unwrap()).unwrap();
+        assert_eq!(loaded.window, WindowGeometry { width: 1280, height: 820, maximized: false });
+        assert!(!loaded.settings.start_minimized);
+    }
+
+    #[test]
+    fn sanitize_raises_window_size_to_the_minimum() {
+        let mut state = AppState::initial();
+        state.window = WindowGeometry { width: -5, height: 10, maximized: false };
+        let kept = sanitize_loaded_state(state).unwrap();
+        assert_eq!((kept.window.width, kept.window.height), (900, 600));
     }
 }

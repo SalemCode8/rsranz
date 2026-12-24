@@ -5,6 +5,9 @@ use url::Url;
 pub const SPLIT_MIN_RATIO: f64 = 0.2;
 pub const SPLIT_MAX_RATIO: f64 = 0.8;
 
+pub const WINDOW_MIN_WIDTH: i32 = 900;
+pub const WINDOW_MIN_HEIGHT: i32 = 600;
+
 pub const WORKSPACE_COLORS: &[&str] = &[
     "#0A84FF", // macOS blue
     "#5E5CE6", // indigo
@@ -104,6 +107,30 @@ pub enum ThemeMode {
     Dark,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub width: i32,
+    pub height: i32,
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 820,
+            maximized: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub start_minimized: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
     pub version: u32,
@@ -119,6 +146,10 @@ pub struct AppState {
     pub hibernated_ids: Vec<String>,
     #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub window: WindowGeometry,
+    #[serde(default)]
+    pub settings: AppSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

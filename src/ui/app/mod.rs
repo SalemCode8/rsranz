@@ -11,7 +11,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 
-use crate::domain::types::{AppState, ThemeMode};
+use crate::domain::types::{AppState, ThemeMode, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH};
 use crate::persistence::StateStore;
 use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
@@ -42,7 +42,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::new(app);
     window.set_title("Switchboard");
     window.set_default_size(1280, 820);
-    window.set_size_request(900, 600);
+    window.set_size_request(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT);
 
     let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     root.style_context().add_class("app-root");
