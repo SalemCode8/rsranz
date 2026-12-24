@@ -1,0 +1,840 @@
+use std::collections::{HashMap, HashSet};
+
+use uuid::Uuid;
+
+use super::types::{
+    derive_initials, normalize_service_url, normalize_workspace_icon, AppState, DomainError,
+    ServiceItem, SplitState, ThemeMode, Workspace, DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO,
+    SPLIT_MIN_RATIO, WORKSPACE_COLORS,
+};
+
+pub fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn clamp_split_ratio(ratio: f64) -> f64 {
+    if !ratio.is_finite() {
+        return 0.5;
+    }
+    ratio.clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO)
+}
+
+fn push_unique(list: &mut Vec<String>, id: &str) {
+    if !list.iter().any(|existing| existing == id) {
+        list.push(id.to_string());
+    }
+}
+
+fn remove_id(list: &mut Vec<String>, id: &str) {
+    list.retain(|existing| existing != id);
+}
+
+fn first_service_in_workspace(services: &[ServiceItem], workspace_id: &str) -> Option<String> {
+    services
+        .iter()
+        .find(|s| s.workspace_id == workspace_id)
+        .map(|s| s.id.clone())
+}
+
+fn pick_color(index: usize) -> String {
+    WORKSPACE_COLORS[index % WORKSPACE_COLORS.len()].to_string()
+}
+
+pub struct ServiceUpdate<'a> {
+    pub name: &'a str,
+    pub raw_url: &'a str,
+    pub workspace_id: &'a str,
+    pub color: &'a str,
+    pub initials: &'a str,
+    pub muted: bool,
+}
+
+impl AppState {
+    pub fn initial() -> Self {
+        Self::initial_with_id(new_id)
+    }
+
+    pub fn initial_with_id(mut make_id: impl FnMut() -> String) -> Self {
+        let main = Workspace {
+            id: make_id(),
+            name: "Main".to_string(),
+            color: WORKSPACE_COLORS[0].to_string(),
+            icon: DEFAULT_WORKSPACE_ICON.to_string(),
+        };
+        let active_workspace_id = main.id.clone();
+        Self {
+            version: 1,
+            workspaces: vec![main],
+            services: Vec::new(),
+            active_workspace_id,
+            active_service_id: None,
+            split: SplitState::default(),
+            popped_out_ids: Vec::new(),
+            hibernated_ids: Vec::new(),
+            theme: ThemeMode::default(),
+        }
+    }
+
+    pub fn active_workspace(&self) -> Option<&Workspace> {
+        self.workspaces
+            .iter()
+            .find(|ws| ws.id == self.active_workspace_id)
+            .or_else(|| self.workspaces.first())
+    }
+
+    pub fn active_service(&self) -> Option<&ServiceItem> {
+        let id = self.active_service_id.as_deref()?;
+        self.services.iter().find(|s| s.id == id)
+    }
+
+    pub fn services_in_workspace(&self, workspace_id: &str) -> Vec<&ServiceItem> {
+        self.services
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id)
+            .collect()
+    }
+
+    pub fn is_popped_out(&self, service_id: &str) -> bool {
+        self.popped_out_ids.iter().any(|id| id == service_id)
+    }
+
+    pub fn is_hibernated(&self, service_id: &str) -> bool {
+        self.hibernated_ids.iter().any(|id| id == service_id)
+    }
+
+    pub fn split_involves(&self, service_id: &str) -> bool {
+        self.split.enabled
+            && (self.split.primary_id.as_deref() == Some(service_id)
+                || self.split.secondary_id.as_deref() == Some(service_id))
+    }
+
+    pub fn create_workspace(
+        &mut self,
+        name: &str,
+        color: &str,
+        icon: &str,
+        make_id: impl FnOnce() -> String,
+    ) -> Result<String, DomainError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyWorkspaceName);
+        }
+        let id = make_id();
+        let chosen_color = if color.trim().is_empty() {
+            pick_color(self.workspaces.len())
+        } else {
+            color.trim().to_string()
+        };
+        self.workspaces.push(Workspace {
+            id: id.clone(),
+            name: trimmed.to_string(),
+            color: chosen_color,
+            icon: normalize_workspace_icon(icon),
+        });
+        self.active_workspace_id = id.clone();
+        self.active_service_id = None;
+        self.disable_split();
+        Ok(id)
+    }
+
+    pub fn update_workspace(
+        &mut self,
+        workspace_id: &str,
+        name: &str,
+        color: &str,
+        icon: &str,
+    ) -> Result<(), DomainError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::EmptyWorkspaceName);
+        }
+        let workspace = self
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == workspace_id)
+            .ok_or(DomainError::WorkspaceNotFound)?;
+        workspace.name = trimmed.to_string();
+        if !color.trim().is_empty() {
+            workspace.color = color.trim().to_string();
+        }
+        workspace.icon = normalize_workspace_icon(icon);
+        Ok(())
+    }
+
+    pub fn delete_workspace(&mut self, workspace_id: &str) -> Result<(), DomainError> {
+        if self.workspaces.len() <= 1 {
+            return Err(DomainError::LastWorkspace);
+        }
+        let Some(pos) = self.workspaces.iter().position(|ws| ws.id == workspace_id) else {
+            return Err(DomainError::WorkspaceNotFound);
+        };
+        self.workspaces.remove(pos);
+        let fallback_id = self.workspaces[0].id.clone();
+
+        for service in &mut self.services {
+            if service.workspace_id == workspace_id {
+                service.workspace_id = fallback_id.clone();
+            }
+        }
+        if self.active_workspace_id == workspace_id {
+            self.active_workspace_id = fallback_id;
+        }
+        let active_valid = self.active_service_id.as_deref().is_some_and(|id| {
+            self.services
+                .iter()
+                .any(|s| s.id == id && s.workspace_id == self.active_workspace_id)
+        });
+        if !active_valid {
+            self.active_service_id =
+                first_service_in_workspace(&self.services, &self.active_workspace_id);
+        }
+        if !self.split_is_valid() {
+            self.disable_split();
+        }
+        Ok(())
+    }
+
+    pub fn activate_workspace(&mut self, workspace_id: &str) -> Result<(), DomainError> {
+        if !self.workspaces.iter().any(|ws| ws.id == workspace_id) {
+            return Err(DomainError::WorkspaceNotFound);
+        }
+        if self.active_workspace_id == workspace_id {
+            return Ok(());
+        }
+        self.active_workspace_id = workspace_id.to_string();
+        self.active_service_id = first_service_in_workspace(&self.services, workspace_id);
+        self.disable_split();
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_service(
+        &mut self,
+        name: &str,
+        raw_url: &str,
+        workspace_id: Option<&str>,
+        color: &str,
+        initials: &str,
+        activate: bool,
+        make_id: impl FnOnce() -> String,
+    ) -> Result<String, DomainError> {
+        let trimmed_name = name.trim();
+        if trimmed_name.is_empty() {
+            return Err(DomainError::EmptyServiceName);
+        }
+        let url = normalize_service_url(raw_url)?;
+        let target_ws = workspace_id.unwrap_or(&self.active_workspace_id);
+        if !self.workspaces.iter().any(|ws| ws.id == target_ws) {
+            return Err(DomainError::WorkspaceNotFound);
+        }
+
+        let id = make_id();
+        let chosen_color = if color.trim().is_empty() {
+            pick_color(self.services.len())
+        } else {
+            color.trim().to_string()
+        };
+        let chosen_initials = if initials.trim().is_empty() {
+            derive_initials(trimmed_name)
+        } else {
+            initials
+                .trim()
+                .chars()
+                .take(2)
+                .collect::<String>()
+                .to_uppercase()
+        };
+
+        self.services.push(ServiceItem {
+            id: id.clone(),
+            name: trimmed_name.to_string(),
+            url,
+            workspace_id: target_ws.to_string(),
+            color: chosen_color,
+            initials: chosen_initials,
+            muted: false,
+        });
+
+        if activate && target_ws == self.active_workspace_id {
+            self.active_service_id = Some(id.clone());
+        }
+        Ok(id)
+    }
+
+    pub fn update_service(
+        &mut self,
+        service_id: &str,
+        update: ServiceUpdate<'_>,
+    ) -> Result<String, DomainError> {
+        let trimmed_name = update.name.trim();
+        if trimmed_name.is_empty() {
+            return Err(DomainError::EmptyServiceName);
+        }
+        let url = normalize_service_url(update.raw_url)?;
+        if !self.workspaces.iter().any(|ws| ws.id == update.workspace_id) {
+            return Err(DomainError::WorkspaceNotFound);
+        }
+
+        let previous_url: String;
+        let moved_workspace: bool;
+        {
+            let service = self
+                .services
+                .iter_mut()
+                .find(|s| s.id == service_id)
+                .ok_or(DomainError::ServiceNotFound)?;
+            previous_url = service.url.clone();
+            moved_workspace = service.workspace_id != update.workspace_id;
+            service.name = trimmed_name.to_string();
+            service.url = url;
+            service.workspace_id = update.workspace_id.to_string();
+            if !update.color.trim().is_empty() {
+                service.color = update.color.trim().to_string();
+            }
+            service.initials = if update.initials.trim().is_empty() {
+                derive_initials(trimmed_name)
+            } else {
+                update
+                    .initials
+                    .trim()
+                    .chars()
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase()
+            };
+            service.muted = update.muted;
+        }
+
+        if moved_workspace {
+            if self.active_service_id.as_deref() == Some(service_id)
+                && update.workspace_id != self.active_workspace_id
+            {
+                self.active_service_id =
+                    first_service_in_workspace(&self.services, &self.active_workspace_id);
+            }
+            if self.split_involves(service_id) {
+                self.disable_split();
+            }
+        }
+        Ok(previous_url)
+    }
+
+    pub fn delete_service(&mut self, service_id: &str) -> Result<(), DomainError> {
+        let Some(pos) = self.services.iter().position(|s| s.id == service_id) else {
+            return Err(DomainError::ServiceNotFound);
+        };
+        self.services.remove(pos);
+        remove_id(&mut self.popped_out_ids, service_id);
+        remove_id(&mut self.hibernated_ids, service_id);
+        if self.active_service_id.as_deref() == Some(service_id) {
+            self.active_service_id =
+                first_service_in_workspace(&self.services, &self.active_workspace_id);
+        }
+        if self.split_involves(service_id)
+            || self.split.primary_id.as_deref() == Some(service_id)
+            || self.split.secondary_id.as_deref() == Some(service_id)
+        {
+            self.disable_split();
+        }
+        Ok(())
+    }
+
+    pub fn reorder_services(&mut self, workspace_id: &str, ordered_ids: &[String]) {
+        let ws_items: Vec<ServiceItem> = self
+            .services
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id)
+            .cloned()
+            .collect();
+        if ws_items.len() <= 1 {
+            return;
+        }
+
+        let by_id: HashMap<&str, ServiceItem> =
+            ws_items.iter().map(|s| (s.id.as_str(), s.clone())).collect();
+        let mut reordered = Vec::with_capacity(ws_items.len());
+        let mut seen = HashSet::new();
+        for id in ordered_ids {
+            if let Some(item) = by_id.get(id.as_str()) {
+                if seen.insert(id.as_str()) {
+                    reordered.push(item.clone());
+                }
+            }
+        }
+        for item in &ws_items {
+            if seen.insert(item.id.as_str()) {
+                reordered.push(item.clone());
+            }
+        }
+
+        let mut cursor = 0;
+        for service in &mut self.services {
+            if service.workspace_id == workspace_id {
+                service.clone_from(&reordered[cursor]);
+                cursor += 1;
+            }
+        }
+    }
+
+    pub fn move_service_relative(&mut self, service_id: &str, delta: isize) {
+        let Some(workspace_id) = self
+            .services
+            .iter()
+            .find(|s| s.id == service_id)
+            .map(|s| s.workspace_id.clone())
+        else {
+            return;
+        };
+        let mut ids: Vec<String> = self
+            .services
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id)
+            .map(|s| s.id.clone())
+            .collect();
+        let Some(index) = ids.iter().position(|id| id == service_id) else {
+            return;
+        };
+        let target = index as isize + delta;
+        if target < 0 || target >= ids.len() as isize {
+            return;
+        }
+        ids.swap(index, target as usize);
+        self.reorder_services(&workspace_id, &ids);
+    }
+
+    pub fn activate_service(&mut self, service_id: &str) -> Result<(), DomainError> {
+        let workspace_id = self
+            .services
+            .iter()
+            .find(|s| s.id == service_id)
+            .map(|s| s.workspace_id.clone())
+            .ok_or(DomainError::ServiceNotFound)?;
+        let changed_ws = workspace_id != self.active_workspace_id;
+        self.active_workspace_id = workspace_id;
+        self.active_service_id = Some(service_id.to_string());
+        remove_id(&mut self.hibernated_ids, service_id);
+        if changed_ws {
+            self.disable_split();
+        }
+        Ok(())
+    }
+
+    pub fn enable_split(
+        &mut self,
+        primary_id: &str,
+        secondary_id: &str,
+        ratio: Option<f64>,
+    ) -> Result<(), DomainError> {
+        if primary_id == secondary_id {
+            return Err(DomainError::SplitSameService);
+        }
+        let primary = self
+            .services
+            .iter()
+            .find(|s| s.id == primary_id)
+            .ok_or(DomainError::ServiceNotFound)?;
+        let secondary = self
+            .services
+            .iter()
+            .find(|s| s.id == secondary_id)
+            .ok_or(DomainError::ServiceNotFound)?;
+        if primary.workspace_id != self.active_workspace_id
+            || secondary.workspace_id != self.active_workspace_id
+        {
+            return Err(DomainError::SplitWorkspaceMismatch);
+        }
+        if self.is_popped_out(primary_id) || self.is_popped_out(secondary_id) {
+            return Err(DomainError::SplitPoppedOut);
+        }
+
+        self.active_service_id = Some(primary_id.to_string());
+        remove_id(&mut self.hibernated_ids, primary_id);
+        remove_id(&mut self.hibernated_ids, secondary_id);
+        self.split = SplitState {
+            enabled: true,
+            primary_id: Some(primary_id.to_string()),
+            secondary_id: Some(secondary_id.to_string()),
+            ratio: clamp_split_ratio(ratio.unwrap_or(self.split.ratio)),
+        };
+        Ok(())
+    }
+
+    pub fn disable_split(&mut self) {
+        self.split.enabled = false;
+        self.split.primary_id = None;
+        self.split.secondary_id = None;
+    }
+
+    pub fn swap_split(&mut self) {
+        if !self.split.enabled {
+            return;
+        }
+        std::mem::swap(&mut self.split.primary_id, &mut self.split.secondary_id);
+        self.split.ratio = clamp_split_ratio(1.0 - self.split.ratio);
+        if let Some(ref primary) = self.split.primary_id {
+            self.active_service_id = Some(primary.clone());
+        }
+    }
+
+    pub fn set_split_ratio(&mut self, ratio: f64) {
+        self.split.ratio = clamp_split_ratio(ratio);
+    }
+
+    pub fn popout_service(&mut self, service_id: &str) -> Result<(), DomainError> {
+        if !self.services.iter().any(|s| s.id == service_id) {
+            return Err(DomainError::ServiceNotFound);
+        }
+        push_unique(&mut self.popped_out_ids, service_id);
+        remove_id(&mut self.hibernated_ids, service_id);
+        if self.split_involves(service_id) {
+            self.disable_split();
+        }
+        Ok(())
+    }
+
+    pub fn bring_back_service(&mut self, service_id: &str) {
+        remove_id(&mut self.popped_out_ids, service_id);
+    }
+
+    pub fn hibernate_service(&mut self, service_id: &str) -> Result<(), DomainError> {
+        if !self.services.iter().any(|s| s.id == service_id) {
+            return Err(DomainError::ServiceNotFound);
+        }
+        push_unique(&mut self.hibernated_ids, service_id);
+        remove_id(&mut self.popped_out_ids, service_id);
+        if self.split_involves(service_id) {
+            self.disable_split();
+        }
+        Ok(())
+    }
+
+    pub fn wake_service(&mut self, service_id: &str) -> Result<(), DomainError> {
+        if !self.services.iter().any(|s| s.id == service_id) {
+            return Err(DomainError::ServiceNotFound);
+        }
+        remove_id(&mut self.hibernated_ids, service_id);
+        Ok(())
+    }
+
+    pub fn hibernate_inactive_in_active_workspace(&mut self) -> Vec<String> {
+        let targets: Vec<String> = self
+            .services
+            .iter()
+            .filter(|s| {
+                s.workspace_id == self.active_workspace_id
+                    && self.active_service_id.as_deref() != Some(s.id.as_str())
+                    && !self.split_involves(&s.id)
+                    && !self.is_popped_out(&s.id)
+                    && !self.is_hibernated(&s.id)
+            })
+            .map(|s| s.id.clone())
+            .collect();
+        for id in &targets {
+            push_unique(&mut self.hibernated_ids, id);
+        }
+        targets
+    }
+
+    pub fn toggle_service_muted(&mut self, service_id: &str) -> Result<bool, DomainError> {
+        let service = self
+            .services
+            .iter_mut()
+            .find(|s| s.id == service_id)
+            .ok_or(DomainError::ServiceNotFound)?;
+        service.muted = !service.muted;
+        Ok(service.muted)
+    }
+
+    pub fn toggle_theme(&mut self) -> ThemeMode {
+        self.theme = match self.theme {
+            ThemeMode::Light => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+        };
+        self.theme
+    }
+
+    fn split_is_valid(&self) -> bool {
+        if !self.split.enabled {
+            return false;
+        }
+        let (Some(primary_id), Some(secondary_id)) = (
+            self.split.primary_id.as_deref(),
+            self.split.secondary_id.as_deref(),
+        ) else {
+            return false;
+        };
+        primary_id != secondary_id
+            && !self.is_popped_out(primary_id)
+            && !self.is_popped_out(secondary_id)
+            && self
+                .services
+                .iter()
+                .any(|s| s.id == primary_id && s.workspace_id == self.active_workspace_id)
+            && self
+                .services
+                .iter()
+                .any(|s| s.id == secondary_id && s.workspace_id == self.active_workspace_id)
+    }
+}
+
+pub fn sanitize_loaded_state(raw: AppState) -> AppState {
+    if raw.version != 1 || raw.workspaces.is_empty() {
+        return AppState::initial();
+    }
+
+    let mut workspaces = Vec::new();
+    let mut ws_ids = HashSet::new();
+    for ws in raw.workspaces {
+        if ws.id.trim().is_empty() || ws.name.trim().is_empty() || !ws_ids.insert(ws.id.clone()) {
+            continue;
+        }
+        workspaces.push(Workspace {
+            id: ws.id,
+            name: ws.name.trim().to_string(),
+            color: if ws.color.trim().is_empty() {
+                WORKSPACE_COLORS[0].to_string()
+            } else {
+                ws.color.trim().to_string()
+            },
+            icon: normalize_workspace_icon(&ws.icon),
+        });
+    }
+    if workspaces.is_empty() {
+        return AppState::initial();
+    }
+
+    let default_ws = workspaces[0].id.clone();
+    let mut services = Vec::new();
+    let mut svc_ids = HashSet::new();
+    for svc in raw.services {
+        if svc.id.trim().is_empty() || !svc_ids.insert(svc.id.clone()) {
+            continue;
+        }
+        let Ok(url) = normalize_service_url(&svc.url) else {
+            continue;
+        };
+        let workspace_id = if ws_ids.contains(&svc.workspace_id) {
+            svc.workspace_id
+        } else {
+            default_ws.clone()
+        };
+        let name = if svc.name.trim().is_empty() {
+            "Service".to_string()
+        } else {
+            svc.name.trim().to_string()
+        };
+        let initials = if svc.initials.trim().is_empty() {
+            derive_initials(&name)
+        } else {
+            svc.initials
+                .trim()
+                .chars()
+                .take(2)
+                .collect::<String>()
+                .to_uppercase()
+        };
+        services.push(ServiceItem {
+            id: svc.id,
+            name,
+            url,
+            workspace_id,
+            color: if svc.color.trim().is_empty() {
+                pick_color(services.len())
+            } else {
+                svc.color.trim().to_string()
+            },
+            initials,
+            muted: svc.muted,
+        });
+    }
+
+    let active_workspace_id = if ws_ids.contains(&raw.active_workspace_id) {
+        raw.active_workspace_id
+    } else {
+        default_ws
+    };
+    let active_service_id = raw
+        .active_service_id
+        .filter(|id| {
+            services
+                .iter()
+                .any(|s| &s.id == id && s.workspace_id == active_workspace_id)
+        })
+        .or_else(|| first_service_in_workspace(&services, &active_workspace_id));
+
+    let mut popped_out_ids = Vec::new();
+    for id in raw.popped_out_ids {
+        if svc_ids.contains(&id) {
+            push_unique(&mut popped_out_ids, &id);
+        }
+    }
+    let mut hibernated_ids = Vec::new();
+    for id in raw.hibernated_ids {
+        if svc_ids.contains(&id) && !popped_out_ids.iter().any(|p| p == &id) {
+            push_unique(&mut hibernated_ids, &id);
+        }
+    }
+
+    let mut state = AppState {
+        version: 1,
+        workspaces,
+        services,
+        active_workspace_id,
+        active_service_id,
+        split: SplitState {
+            ratio: clamp_split_ratio(raw.split.ratio),
+            ..raw.split
+        },
+        popped_out_ids,
+        hibernated_ids,
+        theme: raw.theme,
+    };
+    if !state.split_is_valid() {
+        state.disable_split();
+    }
+    state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seq_id() -> impl FnMut() -> String {
+        let mut n = 0usize;
+        move || {
+            n += 1;
+            format!("id-{n}")
+        }
+    }
+
+    #[test]
+    fn supports_unlimited_services_without_cap() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        for i in 1..=6 {
+            state
+                .create_service(
+                    &format!("Service {i}"),
+                    &format!("https://example.com/{i}"),
+                    None,
+                    "",
+                    "",
+                    true,
+                    &mut make_id,
+                )
+                .unwrap();
+        }
+        assert_eq!(state.services.len(), 6);
+    }
+
+    #[test]
+    fn delete_workspace_guards_last_and_migrates_services() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let main_id = state.workspaces[0].id.clone();
+        assert_eq!(
+            state.delete_workspace(&main_id),
+            Err(DomainError::LastWorkspace)
+        );
+
+        let work_id = state
+            .create_workspace("Work", "#5E5CE6", "briefcase", &mut make_id)
+            .unwrap();
+        assert_eq!(state.workspaces[1].icon, "briefcase");
+        state
+            .update_workspace(&work_id, "Work", "#5E5CE6", "code")
+            .unwrap();
+        assert_eq!(state.workspaces[1].icon, "code");
+        let svc_id = state
+            .create_service("Slack", "app.slack.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        state.delete_workspace(&work_id).unwrap();
+
+        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(state.active_workspace_id, main_id);
+        assert_eq!(state.services[0].workspace_id, main_id);
+        assert_eq!(state.active_service_id, Some(svc_id));
+    }
+
+    #[test]
+    fn split_validates_clamps_swaps_and_cleans_up_on_popout_and_hibernate() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let mail = state
+            .create_service("Mail", "mail.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let chat = state
+            .create_service("Chat", "chat.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let docs = state
+            .create_service("Docs", "docs.example.com", None, "", "", false, &mut make_id)
+            .unwrap();
+
+        assert_eq!(
+            state.enable_split(&mail, &mail, None),
+            Err(DomainError::SplitSameService)
+        );
+
+        state.enable_split(&mail, &chat, Some(0.95)).unwrap();
+        assert_eq!(state.split.ratio, SPLIT_MAX_RATIO);
+
+        state.swap_split();
+        assert_eq!(state.split.primary_id.as_deref(), Some(chat.as_str()));
+        assert!((state.split.ratio - SPLIT_MIN_RATIO).abs() < 1e-6);
+
+        let hibernated = state.hibernate_inactive_in_active_workspace();
+        assert_eq!(hibernated, vec![docs.clone()]);
+
+        state.popout_service(&chat).unwrap();
+        assert!(!state.split.enabled);
+        assert_eq!(
+            state.enable_split(&mail, &chat, None),
+            Err(DomainError::SplitPoppedOut)
+        );
+
+        state.bring_back_service(&chat);
+        state.activate_service(&docs).unwrap();
+        assert!(!state.is_hibernated(&docs));
+    }
+
+    #[test]
+    fn reorder_only_changes_target_workspace() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let ws1 = state.active_workspace_id.clone();
+        let a = state
+            .create_service("A", "a.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let b = state
+            .create_service("B", "b.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let c = state
+            .create_service("C", "c.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        state
+            .create_workspace("Other", "#30B0C7", "code", &mut make_id)
+            .unwrap();
+        let d = state
+            .create_service("D", "d.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+
+        state.reorder_services(&ws1, &[c.clone(), a.clone(), b.clone()]);
+        let ids: Vec<&str> = state.services.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec![c.as_str(), a.as_str(), b.as_str(), d.as_str()]);
+    }
+
+    #[test]
+    fn toggle_theme_flips_and_sanitize_preserves_dark_mode() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        assert_eq!(state.theme, ThemeMode::Light);
+        assert_eq!(state.toggle_theme(), ThemeMode::Dark);
+        assert_eq!(sanitize_loaded_state(state.clone()).theme, ThemeMode::Dark);
+        assert_eq!(state.toggle_theme(), ThemeMode::Light);
+        state.workspaces[0].icon = "unknown-icon".to_string();
+        assert_eq!(
+            sanitize_loaded_state(state).workspaces[0].icon,
+            DEFAULT_WORKSPACE_ICON
+        );
+    }
+}

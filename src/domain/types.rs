@@ -1,0 +1,327 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use url::Url;
+
+pub const SPLIT_MIN_RATIO: f64 = 0.2;
+pub const SPLIT_MAX_RATIO: f64 = 0.8;
+
+pub const WORKSPACE_COLORS: &[&str] = &[
+    "#0A84FF", // macOS blue
+    "#5E5CE6", // indigo
+    "#30B0C7", // teal
+    "#34C759", // green
+    "#FF9500", // orange
+    "#FF3B30", // coral red
+    "#8E8E93", // slate gray
+];
+
+pub const DEFAULT_WORKSPACE_ICON: &str = "home";
+
+pub const WORKSPACE_ICONS: &[(&str, &str)] = &[
+    ("home", "Home"),
+    ("briefcase", "Work"),
+    ("code", "Dev"),
+    ("chat", "Chat"),
+    ("mail", "Mail"),
+    ("globe", "Web"),
+    ("star", "Star"),
+    ("bolt", "Focus"),
+    ("layers", "Apps"),
+    ("user", "Personal"),
+];
+
+fn default_workspace_icon() -> String {
+    DEFAULT_WORKSPACE_ICON.to_string()
+}
+
+pub fn normalize_workspace_icon(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if WORKSPACE_ICONS.iter().any(|(id, _)| *id == lower) {
+        lower
+    } else {
+        DEFAULT_WORKSPACE_ICON.to_string()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    #[serde(default = "default_workspace_icon")]
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceItem {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub workspace_id: String,
+    pub color: String,
+    pub initials: String,
+    #[serde(default)]
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SplitState {
+    pub enabled: bool,
+    pub primary_id: Option<String>,
+    pub secondary_id: Option<String>,
+    pub ratio: f64,
+}
+
+impl Default for SplitState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            primary_id: None,
+            secondary_id: None,
+            ratio: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BadgeCounts {
+    pub direct: u32,
+    pub indirect: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServiceRuntime {
+    pub loading: bool,
+    pub current_url: String,
+    pub badge: BadgeCounts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppState {
+    pub version: u32,
+    pub workspaces: Vec<Workspace>,
+    pub services: Vec<ServiceItem>,
+    pub active_workspace_id: String,
+    pub active_service_id: Option<String>,
+    #[serde(default)]
+    pub split: SplitState,
+    #[serde(default)]
+    pub popped_out_ids: Vec<String>,
+    #[serde(default)]
+    pub hibernated_ids: Vec<String>,
+    #[serde(default)]
+    pub theme: ThemeMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServicePreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    pub color: &'static str,
+    pub initials: &'static str,
+    pub custom: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellCommand {
+    ToggleMagicBar,
+    AddService,
+    ToggleSplit,
+    PopoutActive,
+    ReloadActive,
+    SwitchIndex(usize),
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum DomainError {
+    #[error("Enter a website URL.")]
+    EmptyUrl,
+    #[error("Only http:// and https:// URLs are supported.")]
+    DisallowedScheme,
+    #[error("Enter a valid website address (for example, app.slack.com).")]
+    InvalidUrl,
+    #[error("Workspace name cannot be empty.")]
+    EmptyWorkspaceName,
+    #[error("Service name cannot be empty.")]
+    EmptyServiceName,
+    #[error("Workspace not found.")]
+    WorkspaceNotFound,
+    #[error("Service not found.")]
+    ServiceNotFound,
+    #[error("At least one workspace must remain.")]
+    LastWorkspace,
+    #[error("Choose two different services for split view.")]
+    SplitSameService,
+    #[error("Both split-view services must belong to the active workspace.")]
+    SplitWorkspaceMismatch,
+    #[error("Bring back popped-out services before using split view.")]
+    SplitPoppedOut,
+}
+
+fn looks_like_host_port(value: &str) -> bool {
+    let Some((host, rest)) = value.split_once(':') else {
+        return false;
+    };
+    let is_localhost = host.eq_ignore_ascii_case("localhost");
+    let is_ipv4 = host
+        .split('.')
+        .count()
+        == 4
+        && host.split('.').all(|part| part.parse::<u8>().is_ok());
+    let starts_with_digit = rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+    (is_localhost || is_ipv4) && starts_with_digit
+}
+
+fn has_non_http_scheme_prefix(value: &str) -> bool {
+    let Some((scheme, _)) = value.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphabetic() {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+}
+
+pub fn normalize_service_url(raw: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::EmptyUrl);
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if lower.starts_with("http://") || lower.starts_with("https://") {
+        trimmed.to_string()
+    } else if has_non_http_scheme_prefix(trimmed) && !looks_like_host_port(trimmed) {
+        return Err(DomainError::DisallowedScheme);
+    } else {
+        format!("https://{trimmed}")
+    };
+
+    let parsed = Url::parse(&candidate).map_err(|_| DomainError::InvalidUrl)?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(DomainError::DisallowedScheme);
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return Err(DomainError::InvalidUrl);
+    }
+    Ok(parsed.to_string())
+}
+
+pub fn is_safe_external_url(raw: &str) -> bool {
+    Url::parse(raw)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+}
+
+pub fn is_allowed_webview_uri(raw: &str) -> bool {
+    if raw == "about:blank" {
+        return true;
+    }
+    is_safe_external_url(raw)
+}
+
+pub fn derive_initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    match words.as_slice() {
+        [] => "SV".to_string(),
+        [single] => single.chars().take(2).collect::<String>().to_uppercase(),
+        [first, second, ..] => {
+            let mut out = String::new();
+            if let Some(c) = first.chars().next() {
+                out.push(c);
+            }
+            if let Some(c) = second.chars().next() {
+                out.push(c);
+            }
+            out.to_uppercase()
+        }
+    }
+}
+
+pub fn hostname_of(raw_url: &str) -> String {
+    Url::parse(raw_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .map(|host| {
+            host.strip_prefix("www.")
+                .or_else(|| host.strip_prefix("WWW."))
+                .unwrap_or(&host)
+                .to_string()
+        })
+        .unwrap_or_else(|| raw_url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_service_url_prepends_https_for_bare_hosts() {
+        assert_eq!(
+            normalize_service_url("app.slack.com"),
+            Ok("https://app.slack.com/".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_service_url_accepts_localhost_with_port() {
+        assert_eq!(
+            normalize_service_url("localhost:3000"),
+            Ok("https://localhost:3000/".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_service_url_preserves_http_url() {
+        assert_eq!(
+            normalize_service_url("http://127.0.0.1:8080/chat"),
+            Ok("http://127.0.0.1:8080/chat".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_service_url_rejects_javascript_scheme() {
+        assert_eq!(
+            normalize_service_url("javascript:alert(1)"),
+            Err(DomainError::DisallowedScheme)
+        );
+    }
+
+    #[test]
+    fn normalize_service_url_rejects_file_scheme() {
+        assert_eq!(
+            normalize_service_url("file:///etc/passwd"),
+            Err(DomainError::DisallowedScheme)
+        );
+    }
+
+    #[test]
+    fn normalize_service_url_rejects_empty_input() {
+        assert_eq!(normalize_service_url("   "), Err(DomainError::EmptyUrl));
+    }
+
+    #[test]
+    fn derive_initials_handles_multiword_and_single_names() {
+        assert_eq!(derive_initials("WhatsApp Web"), "WW");
+        assert_eq!(derive_initials("Slack"), "SL");
+        assert_eq!(derive_initials("  "), "SV");
+    }
+
+    #[test]
+    fn normalize_workspace_icon_lowercases_valid_and_falls_back_on_unknown() {
+        assert_eq!(normalize_workspace_icon(" Code "), "code");
+        assert_eq!(normalize_workspace_icon("invalid"), DEFAULT_WORKSPACE_ICON);
+    }
+}
