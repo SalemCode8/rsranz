@@ -314,6 +314,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     if start_minimized {
         window.iconify();
         window.show_all();
+        // Some window managers ignore the initial state, so ask again once the window is mapped.
+        window.iconify();
     } else {
         window.show_all();
         window.present();

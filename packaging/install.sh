@@ -76,7 +76,7 @@ if [[ $action == uninstall ]]; then
   done
   rm -f -- "$desktop_file"
   refresh_caches
-  printf 'Removed Switchboard. Your services and sign-ins are still in %s\n' "$data_home/switchboard-native"
+  printf 'Removed Switchboard. Your services and their site data are still in %s\n' "$data_home/switchboard-native"
   exit 0
 fi
 
