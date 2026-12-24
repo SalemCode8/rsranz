@@ -851,7 +851,11 @@ mod tests {
     fn window_and_settings_default_for_older_files_and_survive_sanitize() {
         let mut state = AppState::initial();
         state.window = WindowGeometry { width: 1500, height: 910, maximized: true };
-        state.settings.start_minimized = true;
+        state.settings = AppSettings {
+            start_minimized: true,
+            close_to_tray: true,
+            minimize_to_tray: true,
+        };
         let kept = sanitize_loaded_state(state.clone()).unwrap();
         assert_eq!(kept.window, state.window);
         assert_eq!(kept.settings, state.settings);
@@ -860,7 +864,13 @@ mod tests {
         older.as_object_mut().unwrap().retain(|key, _| key != "window" && key != "settings");
         let loaded = sanitize_loaded_state(serde_json::from_value(older).unwrap()).unwrap();
         assert_eq!(loaded.window, WindowGeometry { width: 1280, height: 820, maximized: false });
-        assert!(!loaded.settings.start_minimized);
+        assert_eq!(loaded.settings, AppSettings::default());
+
+        let mut previous = serde_json::to_value(&state).unwrap();
+        previous["settings"] = serde_json::json!({ "start_minimized": true });
+        let loaded: AppState = serde_json::from_value(previous).unwrap();
+        assert!(loaded.settings.start_minimized);
+        assert!(!loaded.settings.close_to_tray && !loaded.settings.minimize_to_tray);
     }
 
     #[test]

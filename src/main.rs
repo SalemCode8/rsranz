@@ -37,8 +37,9 @@ fn main() -> gtk::glib::ExitCode {
     });
 
     app.connect_activate(|application| {
-        if let Some(win) = application.windows().first() {
-            win.present();
+        let mut windows = application.windows().into_iter();
+        if let Some(win) = windows.find_map(|win| win.downcast::<gtk::ApplicationWindow>().ok()) {
+            ui::app::show_window(&win);
             return;
         }
         let _ = ui::app::build_main_window(application);

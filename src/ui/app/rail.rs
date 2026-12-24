@@ -284,5 +284,6 @@ impl AppController {
         }
 
         self.services_box.show_all();
+        self.sync_tray();
     }
 }

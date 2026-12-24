@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 
-use super::AppController;
+use super::{show_window, AppController};
 use crate::domain::magic_bar::{MagicBarAction, MagicBarItem};
 use crate::domain::types::ShellCommand;
 use crate::platform::uri::{parse_link, LinkRequest};
@@ -20,7 +20,8 @@ fn open_dialog() -> Option<gtk::Window> {
 impl AppController {
     pub(super) fn open_link(ctrl: &Rc<RefCell<Self>>, link: &str) {
         // The link may have started the app with "Start minimized" on.
-        ctrl.borrow().window.present();
+        let window = ctrl.borrow().window.clone();
+        show_window(&window);
         if let Err(reason) = Self::follow_link(ctrl, link) {
             let _ = writeln!(std::io::stderr(), "Ignored a switchboard:// link: {reason}");
         }

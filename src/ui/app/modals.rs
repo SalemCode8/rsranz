@@ -5,7 +5,7 @@ use gtk::prelude::*;
 
 use super::AppController;
 use crate::domain::state::{new_id, ServiceUpdate};
-use crate::domain::types::{ServiceItem, Workspace};
+use crate::domain::types::{AppSettings, ServiceItem, Workspace};
 use crate::platform::autostart;
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
@@ -237,20 +237,20 @@ impl AppController {
     }
 
     pub(super) fn open_settings_modal(ctrl: &Rc<RefCell<Self>>) {
-        let (window, start_minimized, diagnostics_page) = {
+        let (window, settings, diagnostics_page) = {
             let c = ctrl.borrow();
             let live = Rc::clone(ctrl);
             let page = build_diagnostics_page(&c.store, &c.state, move |id| {
                 live.borrow().pool.data_manager(id)
             });
-            (c.window.clone(), c.state.settings.start_minimized, page)
+            (c.window.clone(), c.state.settings.clone(), page)
         };
         let launch_at_login = autostart::is_enabled().unwrap_or(false);
         let ctrl = Rc::clone(ctrl);
         open_settings_dialog(
             &window,
             launch_at_login,
-            start_minimized,
+            &settings,
             &diagnostics_page,
             move |change| match change {
                 SettingChange::LaunchAtLogin(true) => {
@@ -260,16 +260,29 @@ impl AppController {
                     autostart::disable().map_err(|err| err.to_string())
                 }
                 SettingChange::StartMinimized(value) => {
-                    let mut c = ctrl.borrow_mut();
-                    c.state.settings.start_minimized = value;
-                    let saved = c.store.save(&c.state);
-                    if saved.is_err() {
-                        c.state.settings.start_minimized = !value;
-                    }
-                    saved.map_err(|err| format!("Cannot save this setting: {}", err.root_cause()))
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.start_minimized)
+                }
+                SettingChange::CloseToTray(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.close_to_tray)
+                }
+                SettingChange::MinimizeToTray(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.minimize_to_tray)
                 }
             },
         );
+    }
+
+    fn save_setting(
+        &mut self,
+        value: bool,
+        field: fn(&mut AppSettings) -> &mut bool,
+    ) -> Result<(), String> {
+        *field(&mut self.state.settings) = value;
+        let saved = self.store.save(&self.state);
+        if saved.is_err() {
+            *field(&mut self.state.settings) = !value;
+        }
+        saved.map_err(|err| format!("Cannot save this setting: {}", err.root_cause()))
     }
 
     pub(super) fn open_workspace_modal(ctrl: &Rc<RefCell<Self>>, existing: Option<Workspace>) {

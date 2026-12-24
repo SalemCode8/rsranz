@@ -3,16 +3,20 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::{atk, glib};
 
+use crate::domain::types::AppSettings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingChange {
     LaunchAtLogin(bool),
     StartMinimized(bool),
+    CloseToTray(bool),
+    MinimizeToTray(bool),
 }
 
 pub fn open_settings_dialog(
     parent: &gtk::ApplicationWindow,
     launch_at_login: bool,
-    start_minimized: bool,
+    settings: &AppSettings,
     diagnostics_page: &gtk::Widget,
     on_change: impl Fn(SettingChange) -> Result<(), String> + 'static,
 ) {
@@ -80,7 +84,18 @@ pub fn open_settings_dialog(
         });
     };
     add_switch("Launch at login", launch_at_login, SettingChange::LaunchAtLogin);
-    add_switch("Start minimized", start_minimized, SettingChange::StartMinimized);
+    add_switch("Start minimized", settings.start_minimized, SettingChange::StartMinimized);
+    add_switch("Close to tray", settings.close_to_tray, SettingChange::CloseToTray);
+    add_switch("Minimize to tray", settings.minimize_to_tray, SettingChange::MinimizeToTray);
+
+    let tray_note = gtk::Label::new(Some(
+        "Close to tray and Minimize to tray apply only while a tray icon is visible.",
+    ));
+    tray_note.set_xalign(0.0);
+    tray_note.set_line_wrap(true);
+    tray_note.set_max_width_chars(50);
+    tray_note.style_context().add_class("header-subtitle");
+    general.pack_start(&tray_note, false, false, 0);
     general.pack_start(&error_label, false, false, 0);
 
     let stack = gtk::Stack::new();

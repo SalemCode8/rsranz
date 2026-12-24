@@ -64,6 +64,15 @@ pub fn parse_title_badge(title: &str) -> BadgeCounts {
     }
 }
 
+pub fn total_badge(badges: impl IntoIterator<Item = BadgeCounts>) -> BadgeCounts {
+    badges
+        .into_iter()
+        .fold(BadgeCounts::default(), |total, badge| BadgeCounts {
+            direct: total.direct.saturating_add(badge.direct),
+            indirect: total.indirect || badge.indirect,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +129,20 @@ mod tests {
                 direct: 0,
                 indirect: false
             }
+        );
+    }
+
+    #[test]
+    fn total_badge_adds_counts_without_overflow_and_keeps_any_activity() {
+        let badge = |direct, indirect| BadgeCounts { direct, indirect };
+        assert_eq!(total_badge([]), badge(0, false));
+        assert_eq!(
+            total_badge([badge(3, false), badge(0, true), badge(4, false)]),
+            badge(7, true)
+        );
+        assert_eq!(
+            total_badge([badge(u32::MAX, false), badge(2, false)]),
+            badge(u32::MAX, false)
         );
     }
 }

@@ -144,6 +144,8 @@ impl WindowGeometry {
 #[serde(default)]
 pub struct AppSettings {
     pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub minimize_to_tray: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,7 +1,8 @@
 use std::cell::Cell;
 use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gio;
 use gtk::prelude::*;
@@ -16,6 +17,7 @@ use super::{
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 const ICON_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
 
 /// Every ksni call can wait for the session bus, so a thread of its own makes them.
@@ -73,7 +75,13 @@ fn keep_running(
     queue: &Arc<Queue>,
 ) {
     let mut reported = false;
-    while let Err(err) = run(&mut snapshot, snapshots, queue) {
+    let mut delay = RETRY_INTERVAL;
+    let worked = Arc::new(AtomicBool::new(false));
+    loop {
+        let watcher = watcher_owner();
+        let Err(err) = run(&mut snapshot, snapshots, queue, &worked) else {
+            return;
+        };
         queue.send(Message::SniAvailable(false));
         if !reported {
             let _ = writeln!(
@@ -82,15 +90,62 @@ fn keep_running(
             );
             reported = true;
         }
-        std::thread::sleep(RETRY_INTERVAL);
-        loop {
-            match snapshots.try_recv() {
-                Ok(newer) => snapshot = newer,
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return,
-            }
+        if worked.swap(false, Ordering::Relaxed) {
+            delay = RETRY_INTERVAL;
+        }
+        let waited = wait_for_retry(&mut snapshot, snapshots, delay, || {
+            watcher_owner() != watcher
+        });
+        delay = match waited {
+            Some(true) => RETRY_INTERVAL,
+            Some(false) => next_delay(delay),
+            None => return,
+        };
+    }
+}
+
+fn next_delay(delay: Duration) -> Duration {
+    (delay * 2).min(MAX_RETRY_INTERVAL)
+}
+
+/// Returns whether another watcher ended the wait early, or `None` once the `Sni` is dropped.
+fn wait_for_retry(
+    snapshot: &mut TraySnapshot,
+    snapshots: &mpsc::Receiver<TraySnapshot>,
+    delay: Duration,
+    watcher_changed: impl Fn() -> bool,
+) -> Option<bool> {
+    let started = Instant::now();
+    loop {
+        let left = delay.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            return Some(false);
+        }
+        match snapshots.recv_timeout(left.min(RETRY_INTERVAL)) {
+            Ok(newer) => *snapshot = newer,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+        if watcher_changed() {
+            return Some(true);
         }
     }
+}
+
+fn watcher_owner() -> Option<String> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok()?;
+    let reply = bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        Some(&(WATCHER,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        SNI_ANSWER_TIMEOUT.as_millis() as i32,
+        gio::Cancellable::NONE,
+    );
+    reply.ok()?.try_child_value(0)?.get()
 }
 
 /// Returns `Ok` once the `Sni` is dropped.
@@ -98,18 +153,20 @@ fn run(
     snapshot: &mut TraySnapshot,
     snapshots: &mpsc::Receiver<TraySnapshot>,
     queue: &Arc<Queue>,
+    worked: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let item = Item {
         icons: icons(snapshot)?,
         snapshot: snapshot.clone(),
         available: Cell::new(true),
+        worked: Arc::clone(worked),
         queue: Arc::clone(queue),
     };
     let handle = item.assume_sni_available(true).spawn()?;
     // Inside `update` so that it cannot overtake a `tray_unavailable` call.
     let mut running = handle.update(|item| {
         if item.available.get() {
-            item.queue.send(Message::SniAvailable(true));
+            item.set_available(true);
         }
     });
     while running.is_some() {
@@ -173,12 +230,15 @@ struct Item {
     snapshot: TraySnapshot,
     icons: Vec<Icon>,
     available: Cell<bool>,
+    /// Outlives the item, to tell whether an icon was ever accepted.
+    worked: Arc<AtomicBool>,
     queue: Arc<Queue>,
 }
 
 impl Item {
     fn set_available(&self, available: bool) {
         self.available.set(available);
+        self.worked.fetch_or(available, Ordering::Relaxed);
         self.queue.send(Message::SniAvailable(available));
     }
 
@@ -295,6 +355,7 @@ mod tests {
             },
             icons: Vec::new(),
             available: Cell::new(true),
+            worked: Arc::default(),
             queue: Arc::default(),
         }
     }
@@ -337,5 +398,48 @@ mod tests {
                 .collect();
             assert_eq!(labels, [expected, "Quit"]);
         }
+    }
+
+    #[test]
+    fn retry_delay_grows_to_one_minute() {
+        let delays: Vec<u64> =
+            std::iter::successors(Some(RETRY_INTERVAL), |delay| Some(next_delay(*delay)))
+                .take(7)
+                .map(|delay| delay.as_secs())
+                .collect();
+        assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60]);
+    }
+
+    #[test]
+    fn retry_wait_ends_early_only_for_a_new_watcher_or_a_dropped_icon() {
+        let unread = |unread| TraySnapshot {
+            unread,
+            ..Default::default()
+        };
+        let (sender, snapshots) = mpsc::channel();
+        let mut snapshot = unread(0);
+        let short = Duration::from_millis(80);
+        let long = Duration::from_secs(60);
+
+        sender.send(unread(1)).unwrap();
+        sender.send(unread(2)).unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            wait_for_retry(&mut snapshot, &snapshots, short, || false),
+            Some(false)
+        );
+        assert!(started.elapsed() >= short, "a new snapshot must not cut it short");
+        assert_eq!(snapshot, unread(2));
+
+        sender.send(unread(3)).unwrap();
+        assert_eq!(
+            wait_for_retry(&mut snapshot, &snapshots, long, || true),
+            Some(true)
+        );
+        drop(sender);
+        assert_eq!(
+            wait_for_retry(&mut snapshot, &snapshots, long, || false),
+            None
+        );
     }
 }

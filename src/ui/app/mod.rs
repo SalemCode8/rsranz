@@ -3,6 +3,7 @@ mod header;
 mod modals;
 mod rail;
 mod stage;
+mod tray;
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -16,11 +17,14 @@ use crate::domain::types::{
     AppState, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::persistence::StateStore;
+use crate::platform::tray::Tray;
 use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
 
 const MAX_RECENT: usize = 12;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
+
+pub use tray::show_window;
 
 pub struct AppController {
     store: StateStore,
@@ -35,6 +39,7 @@ pub struct AppController {
     pool: WebViewPool,
     magic_bar_win: Option<gtk::Window>,
     self_ref: Option<Rc<RefCell<AppController>>>,
+    tray: Option<Tray>,
     last_active_service: Option<String>,
     // Size and state the window was last seen with; the size is the one it has unmaximized.
     seen_geometry: Option<WindowGeometry>,
@@ -199,6 +204,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         pool,
         magic_bar_win: None,
         self_ref: None,
+        tray: None,
         last_active_service,
         seen_geometry: None,
     }));
@@ -284,6 +290,9 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             if let Ok(mut c) = ctrl.try_borrow_mut() {
                 c.save_geometry();
             }
+            if AppController::close_to_tray(&ctrl) {
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
     }
@@ -304,20 +313,18 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         let ctrl = Rc::clone(&controller);
         window.connect_destroy(move |_| {
             if let Ok(mut c) = ctrl.try_borrow_mut() {
-                c.pool.destroy_all();
-                c.self_ref = None;
+                c.shut_down();
             }
         });
     }
 
     controller.borrow_mut().render_all();
+    AppController::start_tray(&controller);
+    root.show_all();
     if start_minimized {
-        window.iconify();
-        window.show_all();
-        // Some window managers ignore the initial state, so ask again once the window is mapped.
-        window.iconify();
+        AppController::guard_hidden_window(Rc::downgrade(&controller), true);
     } else {
-        window.show_all();
+        window.show();
         window.present();
     }
     window
