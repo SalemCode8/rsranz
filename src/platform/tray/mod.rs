@@ -17,8 +17,10 @@ use gtk::{gdk, glib};
 use sni::Sni;
 use xembed::XembedIcon;
 
-/// How long a silent session bus may hold back the XEmbed icon.
+/// How long a silent session bus or StatusNotifier watcher is believed to be working.
 const SNI_ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+/// Neither a hung watcher nor a hidden panel sends a notification.
+const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrayWorkspace {
@@ -56,7 +58,7 @@ impl Tray {
         let queue = Arc::new(Queue::default());
         let inner = Rc::new(RefCell::new(Inner {
             sni: Sni::start(snapshot.clone(), Arc::clone(&queue)),
-            sni_available: None,
+            sni_state: SniState::default(),
             xembed: None,
             notified_shown: false,
             snapshot,
@@ -66,6 +68,21 @@ impl Tray {
         let timeout_queue = Arc::clone(&queue);
         glib::timeout_add_local_once(SNI_ANSWER_TIMEOUT, move || {
             timeout_queue.send(Message::SniTimeout);
+        });
+
+        let weak = Rc::downgrade(&inner);
+        let check_queue = Arc::clone(&queue);
+        glib::spawn_future_local(async move {
+            loop {
+                glib::timeout_future(CHECK_INTERVAL).await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                let ask = inner.borrow().sni_state.available == Some(true);
+                drop(inner);
+                let answers = !ask || sni::host_answers().await;
+                check_queue.send(Message::HostAnswers(answers));
+            }
         });
 
         let weak = Rc::downgrade(&inner);
@@ -115,8 +132,7 @@ impl Drop for Tray {
 
 struct Inner {
     sni: Sni,
-    /// `None` until the session bus has answered.
-    sni_available: Option<bool>,
+    sni_state: SniState,
     xembed: Option<XembedIcon>,
     notified_shown: bool,
     snapshot: TraySnapshot,
@@ -125,15 +141,16 @@ struct Inner {
 
 impl Inner {
     fn is_shown(&self) -> bool {
-        self.sni_available == Some(true)
-            || self.xembed.as_ref().is_some_and(XembedIcon::is_embedded)
+        self.sni_state.usable() == Some(true)
+            || self.xembed.as_ref().is_some_and(XembedIcon::is_shown)
     }
 
     fn backend_changed(&mut self, message: Message) -> Option<TrayEvent> {
-        self.sni_available = next_sni_available(self.sni_available, &message);
-        if self.sni_available != Some(false) {
+        self.sni_state.apply(&message);
+        if self.sni_state.usable() != Some(false) || message == Message::IconLost {
             self.xembed = None;
-        } else if self.xembed.is_none() && is_x11() {
+        }
+        if self.sni_state.usable() == Some(false) && self.xembed.is_none() && is_x11() {
             self.xembed = XembedIcon::new(self.snapshot.clone(), &self.queue);
         }
 
@@ -144,11 +161,30 @@ impl Inner {
     }
 }
 
-fn next_sni_available(current: Option<bool>, message: &Message) -> Option<bool> {
-    match message {
-        Message::SniAvailable(available) => Some(*available),
-        Message::SniTimeout => current.or(Some(false)),
-        Message::User(_) | Message::EmbeddingChanged => current,
+#[derive(Default)]
+struct SniState {
+    /// What ksni reported last; `None` until the session bus has answered.
+    available: Option<bool>,
+    /// ksni waits for the watcher without a limit, so its last report can be outdated.
+    host_silent: bool,
+}
+
+impl SniState {
+    fn apply(&mut self, message: &Message) {
+        match message {
+            Message::SniAvailable(available) => {
+                self.available = Some(*available);
+                self.host_silent = false;
+            }
+            Message::SniTimeout => self.available = self.available.or(Some(false)),
+            Message::HostAnswers(answers) => self.host_silent = !answers,
+            Message::User(_) | Message::EmbeddingChanged | Message::IconLost => {}
+        }
+    }
+
+    fn usable(&self) -> Option<bool> {
+        self.available
+            .map(|available| available && !self.host_silent)
     }
 }
 
@@ -161,7 +197,10 @@ enum Message {
     User(TrayEvent),
     SniAvailable(bool),
     SniTimeout,
+    HostAnswers(bool),
     EmbeddingChanged,
+    /// The panel died and destroyed the icon's window.
+    IconLost,
 }
 
 /// Carries messages from any thread to the one task that awaits them.
@@ -328,14 +367,40 @@ mod tests {
         }
     }
 
+    fn usable_after(messages: &[Message]) -> Option<bool> {
+        let mut state = SniState::default();
+        messages.iter().for_each(|message| state.apply(message));
+        state.usable()
+    }
+
     #[test]
     fn a_timeout_never_overrides_an_answer_from_the_bus() {
-        let next = next_sni_available;
-        assert_eq!(next(None, &Message::EmbeddingChanged), None);
-        assert_eq!(next(None, &Message::SniTimeout), Some(false));
-        assert_eq!(next(Some(true), &Message::SniTimeout), Some(true));
-        assert_eq!(next(Some(false), &Message::SniAvailable(true)), Some(true));
-        assert_eq!(next(Some(true), &Message::SniAvailable(false)), Some(false));
+        use Message::*;
+        assert_eq!(usable_after(&[EmbeddingChanged]), None);
+        assert_eq!(usable_after(&[SniTimeout]), Some(false));
+        assert_eq!(usable_after(&[SniAvailable(true), SniTimeout]), Some(true));
+        assert_eq!(usable_after(&[SniTimeout, SniAvailable(true)]), Some(true));
+        assert_eq!(
+            usable_after(&[SniAvailable(true), SniAvailable(false)]),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_silent_watcher_makes_the_item_unusable_until_it_answers() {
+        use Message::*;
+        assert_eq!(usable_after(&[HostAnswers(true)]), None);
+        let mut messages = vec![SniAvailable(true), HostAnswers(false)];
+        assert_eq!(usable_after(&messages), Some(false));
+        messages.push(HostAnswers(true));
+        assert_eq!(usable_after(&messages), Some(true));
+        messages.push(SniAvailable(false));
+        messages.push(HostAnswers(true));
+        assert_eq!(usable_after(&messages), Some(false));
+        assert_eq!(
+            usable_after(&[HostAnswers(false), SniAvailable(true)]),
+            Some(true)
+        );
     }
 
     #[test]

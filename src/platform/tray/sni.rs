@@ -1,13 +1,21 @@
 use std::cell::Cell;
 use std::io::Write;
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
+use gtk::gio;
+use gtk::prelude::*;
 use ksni::blocking::TrayMethods;
 use ksni::menu::{RadioGroup, RadioItem, StandardItem, Submenu};
 use ksni::{Category, Icon, MenuItem, ToolTip};
 
-use super::{description, render, visibility_label, Message, Queue, TrayEvent, TraySnapshot};
+use super::{
+    description, render, visibility_label, Message, Queue, TrayEvent, TraySnapshot,
+    SNI_ANSWER_TIMEOUT,
+};
 
+const WATCHER: &str = "org.kde.StatusNotifierWatcher";
+const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 const ICON_SIZES: [i32; 5] = [16, 22, 24, 32, 48];
 
 /// Every ksni call can wait for the session bus, so a thread of its own makes them.
@@ -22,12 +30,7 @@ impl Sni {
         let worker_queue = Arc::clone(&queue);
         let spawned = std::thread::Builder::new()
             .name("tray".into())
-            .spawn(move || {
-                if let Err(err) = run(snapshot, &receiver, &worker_queue) {
-                    let _ = writeln!(std::io::stderr(), "No StatusNotifier tray icon: {err:#}");
-                }
-                worker_queue.send(Message::SniAvailable(false));
-            });
+            .spawn(move || keep_running(snapshot, &receiver, &worker_queue));
         if spawned.is_err() {
             queue.send(Message::SniAvailable(false));
         }
@@ -35,19 +38,70 @@ impl Sni {
     }
 
     pub(super) fn update(&self, snapshot: TraySnapshot) {
-        // Fails only after the worker has reported the item as unavailable.
+        // Fails only when the worker thread could not be started.
         let _ = self.snapshots.send(snapshot);
     }
 }
 
+/// Asks the watcher directly, with a time limit, whether a host is registered.
+pub(super) async fn host_answers() -> bool {
+    let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
+        return false;
+    };
+    let reply = bus
+        .call_future(
+            Some(WATCHER),
+            "/StatusNotifierWatcher",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&(WATCHER, "IsStatusNotifierHostRegistered").to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            SNI_ANSWER_TIMEOUT.as_millis() as i32,
+        )
+        .await;
+    reply
+        .ok()
+        .and_then(|reply| reply.try_child_value(0)?.as_variant()?.get())
+        .unwrap_or(false)
+}
+
+/// Starts over after a failed bus call, because ksni then stops following the watcher.
+fn keep_running(
+    mut snapshot: TraySnapshot,
+    snapshots: &mpsc::Receiver<TraySnapshot>,
+    queue: &Arc<Queue>,
+) {
+    let mut reported = false;
+    while let Err(err) = run(&mut snapshot, snapshots, queue) {
+        queue.send(Message::SniAvailable(false));
+        if !reported {
+            let _ = writeln!(
+                std::io::stderr(),
+                "No StatusNotifier tray icon yet: {err:#}"
+            );
+            reported = true;
+        }
+        std::thread::sleep(RETRY_INTERVAL);
+        loop {
+            match snapshots.try_recv() {
+                Ok(newer) => snapshot = newer,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+/// Returns `Ok` once the `Sni` is dropped.
 fn run(
-    snapshot: TraySnapshot,
+    snapshot: &mut TraySnapshot,
     snapshots: &mpsc::Receiver<TraySnapshot>,
     queue: &Arc<Queue>,
 ) -> anyhow::Result<()> {
     let item = Item {
-        icons: icons(&snapshot)?,
-        snapshot,
+        icons: icons(snapshot)?,
+        snapshot: snapshot.clone(),
         available: Cell::new(true),
         queue: Arc::clone(queue),
     };
@@ -59,22 +113,28 @@ fn run(
         }
     });
     while running.is_some() {
-        let Ok(mut snapshot) = snapshots.recv() else {
-            handle.shutdown().wait();
-            return Ok(());
-        };
-        while let Ok(newer) = snapshots.try_recv() {
-            snapshot = newer;
+        match snapshots.recv_timeout(RETRY_INTERVAL) {
+            Ok(newer) => *snapshot = newer,
+            Err(mpsc::RecvTimeoutError::Timeout) if handle.is_stopped() => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                handle.shutdown().wait();
+                return Ok(());
+            }
         }
-        let redrawn = icons(&snapshot);
+        while let Ok(newer) = snapshots.try_recv() {
+            *snapshot = newer;
+        }
+        let redrawn = icons(snapshot);
+        let current = snapshot.clone();
         running = handle.update(|item| {
             if let Ok(icons) = redrawn {
                 item.icons = icons;
             }
-            item.snapshot = snapshot;
+            item.snapshot = current;
         });
     }
-    anyhow::bail!("the item stopped unexpectedly")
+    anyhow::bail!("the watcher refused the item")
 }
 
 fn icons(snapshot: &TraySnapshot) -> anyhow::Result<Vec<Icon>> {
@@ -159,9 +219,9 @@ impl ksni::Tray for Item {
         self.set_available(true);
     }
 
-    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
+    fn tray_unavailable(&self, reason: ksni::Error) -> bool {
         self.set_available(false);
-        true
+        matches!(reason, ksni::Error::NoWatcher | ksni::Error::NoHost)
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
