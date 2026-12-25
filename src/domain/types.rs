@@ -68,6 +68,14 @@ where
     Ok(kept)
 }
 
+fn readable_value<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + DeserializeOwned,
+{
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
 /// Leaves out unreadable items, for the same reason.
 fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
@@ -127,6 +135,27 @@ pub struct ServiceOptions {
     pub user_agent: String,
     pub custom_css: String,
     pub custom_js: String,
+    /// What the user decided to remember. Anything else is asked for.
+    pub permissions: Vec<SitePermission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionKind {
+    Camera,
+    Microphone,
+    Screen,
+    Location,
+    Clipboard,
+}
+
+/// The answer for one site within a service, because a service can show pages of other sites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SitePermission {
+    /// Scheme, host and port.
+    pub origin: String,
+    pub kind: PermissionKind,
+    pub allowed: bool,
 }
 
 impl Default for ServiceOptions {
@@ -140,6 +169,7 @@ impl Default for ServiceOptions {
             user_agent: String::new(),
             custom_css: String::new(),
             custom_js: String::new(),
+            permissions: Vec::new(),
         }
     }
 }
@@ -289,6 +319,46 @@ pub struct AppSettings {
     pub do_not_disturb: bool,
     /// Unix time in seconds at which do not disturb ends by itself.
     pub do_not_disturb_until: Option<u64>,
+    pub link_target: LinkTarget,
+    pub search_engine: SearchEngine,
+    /// Shows a service with a running call in a small window when the user leaves it.
+    pub auto_mini_window: bool,
+}
+
+/// Where links that would open a new window go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkTarget {
+    #[default]
+    Browser,
+    Tab,
+    Peek,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEngine {
+    #[default]
+    DuckDuckGo,
+    Google,
+    Kagi,
+    Brave,
+    Startpage,
+    Ecosia,
+    Bing,
+}
+
+/// A browser tab in a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserTab {
+    pub id: String,
+    pub workspace_id: String,
+    /// The service whose logins the tab uses. `None` for the logins shared by all other tabs.
+    #[serde(default)]
+    pub service_id: Option<String>,
+    pub url: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 impl Default for AppSettings {
@@ -303,6 +373,9 @@ impl Default for AppSettings {
             keep_all_workspaces_loaded: true,
             do_not_disturb: false,
             do_not_disturb_until: None,
+            link_target: LinkTarget::default(),
+            search_engine: SearchEngine::default(),
+            auto_mini_window: false,
         }
     }
 }
@@ -328,6 +401,11 @@ pub struct AppState {
     pub settings: AppSettings,
     #[serde(default, deserialize_with = "readable_items")]
     pub separators: Vec<RailSeparator>,
+    #[serde(default, deserialize_with = "readable_items")]
+    pub tabs: Vec<BrowserTab>,
+    /// The tab on screen, instead of the active service.
+    #[serde(default, deserialize_with = "readable_value")]
+    pub active_tab_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

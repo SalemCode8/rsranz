@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use super::types::{
-    derive_initials, normalize_service_url, normalize_workspace_icon, AppSettings, AppState,
-    DomainError, RailEntry, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode,
+    derive_initials, is_safe_external_url, normalize_service_url, normalize_workspace_icon,
+    AppSettings, AppState, BrowserTab, DomainError, RailEntry, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode,
     WindowGeometry, Workspace, ZoomStep, DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO, SPLIT_MIN_RATIO,
     WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, WORKSPACE_COLORS,
 };
@@ -78,6 +78,8 @@ impl AppState {
             window: WindowGeometry::default(),
             settings: AppSettings::default(),
             separators: Vec::new(),
+            tabs: Vec::new(),
+            active_tab_id: None,
         }
     }
 
@@ -863,6 +865,26 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
         });
     }
 
+    let mut tabs: Vec<BrowserTab> = Vec::new();
+    for tab in raw.tabs {
+        // Without its service a tab must not open with the logins of the other tabs.
+        let has_logins =
+            tab.service_id.as_ref().is_none_or(|id| services.iter().any(|s| &s.id == id));
+        let duplicate = tabs.iter().any(|kept| kept.id == tab.id);
+        if tab.id.trim().is_empty()
+            || duplicate
+            || !has_logins
+            || !ws_ids.contains(&tab.workspace_id)
+            || !is_safe_external_url(&tab.url)
+        {
+            continue;
+        }
+        tabs.push(BrowserTab {
+            title: tab.title.replace('\0', ""),
+            ..tab
+        });
+    }
+
     let active_workspace_id = if ws_ids.contains(&raw.active_workspace_id) {
         raw.active_workspace_id
     } else {
@@ -876,6 +898,10 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
                 .any(|s| &s.id == id && s.workspace_id == active_workspace_id)
         })
         .or_else(|| first_service_in_workspace(&services, &active_workspace_id));
+
+    let active_tab_id = raw.active_tab_id.filter(|id| {
+        tabs.iter().any(|t| &t.id == id && t.workspace_id == active_workspace_id)
+    });
 
     let has_page = |id: &str| services.iter().any(|s| s.id == id && s.options.enabled);
     let mut popped_out_ids = Vec::new();
@@ -911,6 +937,8 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
         },
         settings: raw.settings,
         separators,
+        tabs,
+        active_tab_id,
     };
     if !state.split_is_valid() {
         state.disable_split();
@@ -921,7 +949,9 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::types::ZOOM_MAX_PERCENT;
+    use crate::domain::types::{
+        BrowserTab, LinkTarget, PermissionKind, SitePermission, ZOOM_MAX_PERCENT,
+    };
 
     fn seq_id() -> impl FnMut() -> String {
         let mut n = 0usize;
@@ -1462,6 +1492,7 @@ mod tests {
             user_agent: "Agent/1".to_string(),
             custom_css: "a{}".to_string(),
             custom_js: "1".to_string(),
+            permissions: Vec::new(),
         };
         let separator = |id: &str, workspace_id: &str, position| RailSeparator {
             id: id.to_string(),
@@ -1493,6 +1524,60 @@ mod tests {
         assert_eq!(kept.services[0].options.user_agent, "Agent/1");
         assert_eq!(kept.services[0].options.custom_js, "a\nb");
         assert_eq!(kept.separators, [separator("sep", &ws, 1)]);
+    }
+
+    #[test]
+    fn tabs_survive_a_reload_unless_their_place_is_gone() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let ws = state.active_workspace_id.clone();
+        state.create_service("Mail", "mail.test", None, "", "", true, || "svc".to_string()).unwrap();
+        state.services[0].options.permissions = vec![SitePermission {
+            origin: "https://mail.test".to_string(),
+            kind: PermissionKind::Camera,
+            allowed: true,
+        }];
+        let tab = |id: &str, workspace_id: &str, service_id: Option<&str>, url: &str| BrowserTab {
+            id: id.to_string(),
+            workspace_id: workspace_id.to_string(),
+            service_id: service_id.map(str::to_string),
+            url: url.to_string(),
+            title: "Page".to_string(),
+        };
+        let page = "https://example.test/";
+        state.tabs = vec![tab("one", &ws, None, page), tab("two", &ws, Some("svc"), page)];
+        state.active_tab_id = Some("two".to_string());
+        assert_eq!(sanitize_loaded_state(state.clone()).unwrap(), state);
+
+        let mut older = serde_json::to_value(&state).unwrap();
+        for field in ["tabs", "active_tab_id"] {
+            older.as_object_mut().unwrap().remove(field);
+        }
+        let loaded = sanitize_loaded_state(serde_json::from_value(older).unwrap()).unwrap();
+        assert_eq!((loaded.tabs.len(), loaded.active_tab_id), (0, None));
+
+        state.tabs[0].title = "a\0b".to_string();
+        state.tabs.extend([
+            tab("one", &ws, None, page),
+            tab("", &ws, None, page),
+            tab("no-workspace", "gone", None, page),
+            tab("no-service", &ws, Some("gone"), page),
+            tab("file", &ws, None, "file:///etc/passwd"),
+            tab("script", &ws, None, "javascript:alert(1)"),
+        ]);
+        state.active_tab_id = Some("file".to_string());
+        let kept = sanitize_loaded_state(state.clone()).unwrap();
+        assert_eq!(kept.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(kept.tabs[0].title, "ab");
+        assert_eq!(kept.active_tab_id, None);
+
+        let mut damaged = serde_json::to_value(&state).unwrap();
+        damaged["active_tab_id"] = serde_json::json!(5);
+        damaged["settings"]["link_target"] = serde_json::json!("moon");
+        damaged["services"][0]["options"]["permissions"][0]["kind"] = serde_json::json!("moon");
+        let loaded = sanitize_loaded_state(serde_json::from_value(damaged).unwrap()).unwrap();
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.settings.link_target, LinkTarget::Browser);
+        assert!(loaded.services[0].options.permissions.is_empty());
     }
 
     #[test]
