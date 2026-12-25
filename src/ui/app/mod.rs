@@ -37,7 +37,7 @@ use crate::ui::webviews::{
 const MAX_RECENT: usize = 12;
 const RAIL_WIDTH: i32 = 68;
 const COMPACT_RAIL_WIDTH: i32 = 50;
-const STATUS_MIN_WIDTH: i32 = 150;
+const STATUS_MIN_WIDTH: i32 = 50;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
 const BACKGROUND_LOAD_INTERVAL: Duration = Duration::from_millis(250);
 /// Pages can change their title or address all the time.
