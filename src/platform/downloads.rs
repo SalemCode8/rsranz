@@ -58,11 +58,20 @@ pub fn place(partial: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// The process of WebKit through which this app downloads.
-pub fn network_process() -> Option<u32> {
+/// The process of WebKit through which a session loads and downloads. WebKit runs one for each
+/// session and does not tell which, but only that one has files of the session open.
+pub fn network_process(session: &Path) -> Option<u32> {
     let entries = fs::read_dir("/proc").ok()?.flatten();
     let mut ids = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-    ids.find(|id| is_network_process_running(*id))
+    ids.find(|id| is_network_process_running(*id) && has_open_file_in(*id, session))
+}
+
+fn has_open_file_in(id: u32, folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return false;
+    };
+    let files = fs::read_dir(format!("/proc/{id}/fd")).into_iter().flatten().flatten();
+    files.filter_map(|file| fs::read_link(file.path()).ok()).any(|path| path.starts_with(&folder))
 }
 
 pub fn is_network_process_running(id: u32) -> bool {
@@ -248,6 +257,22 @@ mod tests {
         assert!(!is_network_process(&stat("WebKitWebProces", "S", 7), 7));
         assert!(!is_network_process(&stat("a) S 7 (WebKitNetworkPr", "S", 8), 7));
         assert!(!is_network_process("", 7));
+    }
+
+    #[test]
+    fn a_process_belongs_to_the_session_it_has_files_open_in() {
+        let dir = temp_dir();
+        let (one, other) = (dir.join("one"), dir.join("one-more"));
+        for session in [&one, &other] {
+            fs::create_dir_all(session).unwrap();
+        }
+        symlink(&one, dir.join("link")).unwrap();
+        let _open = fs::File::create(one.join("cookies.sqlite")).unwrap();
+        let id = std::process::id();
+        assert!(has_open_file_in(id, &one) && has_open_file_in(id, &dir.join("link")));
+        assert!(!has_open_file_in(id, &other) && !has_open_file_in(id, &dir.join("missing")));
+        assert!(!has_open_file_in(0, &one));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -111,19 +111,7 @@ impl StateStore {
     pub fn save_downloads(&self, downloads: &DownloadList) -> io::Result<()> {
         fs::create_dir_all(&self.base_dir)?;
         let raw = serde_json::to_vec_pretty(downloads)?;
-        let target = self.base_dir.join(DOWNLOADS_FILE);
-        let tmp = unique_temp_path(&target);
-        let saved = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .and_then(|mut file| file.write_all(&raw))
-            .and_then(|()| fs::rename(&tmp, &target));
-        if saved.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        saved
+        replace_private(&self.base_dir.join(DOWNLOADS_FILE), &raw)
     }
 
     fn icon_path(&self, service_id: &str) -> io::Result<PathBuf> {
@@ -235,15 +223,9 @@ impl StateStore {
         let serialized = serde_json::to_string_pretty(state).context("serialize app state")?;
         self.back_up_unknown()?;
         let target = self.state_path();
-        let tmp = unique_temp_path(&target);
-        fs::write(&tmp, &serialized)
-            .with_context(|| format!("write temp state {}", tmp.display()))?;
         // It names the pages open in tabs, and an address can hold a login.
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("protect {}", tmp.display()))?;
-        fs::rename(&tmp, &target).with_context(|| {
-            format!("replace {} with {}", target.display(), tmp.display())
-        })?;
+        replace_private(&target, serialized.as_bytes())
+            .with_context(|| format!("replace {}", target.display()))?;
         self.replaceable.replace(Some(serialized.into_bytes()));
         Ok(())
     }
@@ -253,6 +235,22 @@ impl StateStore {
 pub fn names_one_folder(service_id: &str) -> bool {
     let first = Path::new(service_id).components().next();
     !service_id.contains('/') && matches!(first, Some(Component::Normal(_)))
+}
+
+/// Replaces a file as a whole, or leaves it as it was. Only its owner can read the new one.
+fn replace_private(target: &Path, raw: &[u8]) -> io::Result<()> {
+    let tmp = unique_temp_path(target);
+    let saved = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(raw))
+        .and_then(|()| fs::rename(&tmp, target));
+    if saved.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    saved
 }
 
 fn unique_temp_path(target: &Path) -> PathBuf {
@@ -348,6 +346,17 @@ mod tests {
         assert_eq!(store.load_downloads(), DownloadList::default());
         store.save_downloads(&downloads).unwrap();
         assert_eq!(store.load_downloads(), downloads);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_nothing_behind() {
+        let dir = temp_dir();
+        // A folder in the place of the file lets the write work and the rename fail.
+        let target = dir.join("target");
+        fs::create_dir_all(target.join("full")).unwrap();
+        assert!(replace_private(&target, b"secret").is_err());
+        assert_eq!(dir_entries(&dir), [target]);
         let _ = fs::remove_dir_all(dir);
     }
 

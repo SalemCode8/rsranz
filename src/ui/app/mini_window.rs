@@ -73,6 +73,10 @@ impl AppController {
                     c.window.clone()
                 };
                 show_window(&window);
+                let view = ctrl.borrow().pool.service_view(&id).cloned();
+                if let Some(view) = view {
+                    view.grab_focus();
+                }
             });
         }
         strip.pack_end(&back, false, false, 0);
@@ -83,6 +87,7 @@ impl AppController {
             .flags(glib::BindingFlags::SYNC_CREATE)
             .build();
         window.set_focus_on_map(take_focus);
+        window.set_focus(self.pool.service_view(service_id));
         if !take_focus && self.window.is_visible() {
             // Not every window manager respects that, and the user may be typing.
             let main = Cell::new(Some(self.window.downgrade()));

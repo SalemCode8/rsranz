@@ -68,6 +68,8 @@ pub struct AppController {
     header_box: gtk::Box,
     tab_bar: tabs::TabBar,
     tabs_unsaved: bool,
+    /// The tab that was opened last, and the one that was active before it.
+    before_last_tab: Option<(String, Option<String>)>,
     header_actions: gtk::Box,
     status_box: gtk::Box,
     status_shown: Vec<activity::Status>,
@@ -386,6 +388,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         quiet_btn,
         header_box,
         tab_bar,
+        before_last_tab: None,
         tabs_unsaved: false,
         header_actions,
         status_box,

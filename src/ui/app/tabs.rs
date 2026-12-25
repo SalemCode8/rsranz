@@ -304,9 +304,11 @@ impl AppController {
     pub(super) fn open_tab(ctrl: &Rc<RefCell<Self>>, url: &str, from_service: Option<&str>) {
         let window = {
             let mut c = ctrl.borrow_mut();
-            if c.state.open_tab(url, from_service, new_id).is_err() {
+            let before = c.state.active_tab_id.clone();
+            let Ok(id) = c.state.open_tab(url, from_service, new_id) else {
                 return;
-            }
+            };
+            c.before_last_tab = Some((id, before));
             c.save_and_render();
             c.window.clone()
         };
@@ -333,6 +335,35 @@ impl AppController {
             c.save_and_render();
         }
         Self::focus_tab(ctrl);
+    }
+
+    /// For a tab that its page closed, or that was only opened for a download.
+    fn end_tab(ctrl: &Rc<RefCell<Self>>, tab_id: &str) {
+        let opened = ctrl.borrow_mut().before_last_tab.take_if(|(id, _)| id == tab_id);
+        let Some((_, before)) = opened else {
+            return Self::close_tab(ctrl, tab_id);
+        };
+        {
+            let mut c = ctrl.borrow_mut();
+            c.state.close_tab_and_return(tab_id, before.as_deref());
+            c.pool.unload_page(tab_id);
+            c.save_and_render();
+        }
+        Self::focus_tab(ctrl);
+        if before.is_none() {
+            Self::focus_service(ctrl);
+        }
+    }
+
+    fn focus_service(ctrl: &Rc<RefCell<Self>>) {
+        let view = {
+            let c = ctrl.borrow();
+            let id = c.state.active_service_id.as_deref();
+            id.and_then(|id| c.pool.service_view(id)).filter(|view| view.is_mapped()).cloned()
+        };
+        if let Some(view) = view {
+            view.grab_focus();
+        }
     }
 
     /// Gives the keyboard to the page of the active tab, or to the address bar without a page.
@@ -409,7 +440,7 @@ impl AppController {
             PageEvent::Closed => {
                 let is_tab = ctrl.borrow().state.tabs.iter().any(|tab| tab.id == id);
                 if is_tab {
-                    Self::close_tab(ctrl, id);
+                    Self::end_tab(ctrl, id);
                 } else {
                     Self::close_peek(ctrl, id);
                 }

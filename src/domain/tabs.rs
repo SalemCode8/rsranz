@@ -324,6 +324,19 @@ impl AppState {
         self.tabs.retain(|tab| tab.id != tab_id);
     }
 
+    /// Closes a tab that ended by itself, and goes back to what was on screen before it opened.
+    /// `before` is the tab that was active then, or none for a service.
+    pub fn close_tab_and_return(&mut self, tab_id: &str, before: Option<&str>) {
+        let was_active = self.active_tab_id.as_deref() == Some(tab_id);
+        self.close_tab(tab_id);
+        if was_active {
+            match before {
+                Some(before) => self.activate_tab(before),
+                None => self.active_tab_id = None,
+            }
+        }
+    }
+
     /// Loads another address in a tab. On another site it goes on without the logins of its service.
     pub fn set_tab_address(&mut self, tab_id: &str, url: &str) {
         let service_id = self.tabs.iter().find(|t| t.id == tab_id).and_then(|t| t.service_id.clone());
@@ -609,6 +622,22 @@ mod tests {
         assert_eq!((state.tabs.len(), &state.active_tab_id), (0, &None));
         assert!(state.open_tab("file:///etc/passwd", None, || "x".to_string()).is_err());
         assert!(state.tabs.is_empty());
+    }
+
+    #[test]
+    fn a_tab_that_ends_by_itself_goes_back_to_what_was_on_screen() {
+        let mut base = state();
+        for id in ["one", "two", "three"] {
+            open(&mut base, id, "", None);
+        }
+        for (before, expected) in [(None, None), (Some("one"), Some("one")), (Some("gone"), Some("two"))] {
+            let mut state = base.clone();
+            state.close_tab_and_return("three", before);
+            assert_eq!(state.active_tab_id.as_deref(), expected);
+            assert_eq!(ids(&state), ["one", "two"]);
+        }
+        base.close_tab_and_return("one", None);
+        assert_eq!(base.active_tab_id.as_deref(), Some("three"));
     }
 
     #[test]

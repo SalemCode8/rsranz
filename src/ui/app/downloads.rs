@@ -43,8 +43,10 @@ enum Phase {
 /// A download that WebKit still works on.
 struct Transfer {
     id: String,
+    session_id: String,
     download: WebKitDownload,
     phase: Rc<Cell<Phase>>,
+    /// Not known until the process has opened files of the session.
     process: Option<u32>,
     speed: Speed,
     /// Keeps the network session of a service that goes to sleep meanwhile.
@@ -92,8 +94,8 @@ pub(super) struct Downloads {
     pub(super) drawer: DownloadsDrawer,
     pub(super) button: gtk::Button,
     button_label: gtk::Label,
-    /// Downloads that started while the drawer was closed.
-    unseen: usize,
+    /// Ids of the downloads that started while the drawer was closed.
+    unseen: Vec<String>,
     ticking: bool,
     started: Instant,
     focus_before: glib::WeakRef<gtk::Widget>,
@@ -119,7 +121,7 @@ impl Downloads {
             drawer: DownloadsDrawer::new(on_action),
             button,
             button_label,
-            unseen: 0,
+            unseen: Vec::new(),
             ticking: false,
             started: Instant::now(),
             focus_before: glib::WeakRef::new(),
@@ -132,7 +134,7 @@ impl Downloads {
 
     fn show_button(&self) {
         let progress: Vec<_> = self.running().map(Transfer::received).collect();
-        let (label, tooltip) = match (progress.len(), self.unseen) {
+        let (label, tooltip) = match (progress.len(), self.unseen.len()) {
             (0, 0) => (String::new(), "Downloads (Ctrl+J)".to_string()),
             (0, new) => (new.to_string(), format!("Downloads: {new} new (Ctrl+J)")),
             (running, _) => {
@@ -215,9 +217,10 @@ fn follow(
     let phase = Rc::new(Cell::new(Phase::Active));
     let transfer = Transfer {
         id: id.clone(),
+        session_id: service_id.to_string(),
         download: download.clone(),
         phase: Rc::clone(&phase),
-        process: network_process(),
+        process: None,
         speed: Speed::default(),
         _context: context.clone(),
     };
@@ -323,7 +326,7 @@ impl AppController {
         let open = !self.downloads.drawer.is_open();
         if open {
             self.downloads.focus_before.set(self.window.focused_widget().as_ref());
-            self.downloads.unseen = 0;
+            self.downloads.unseen.clear();
         }
         self.downloads.drawer.set_open(open);
         if !open {
@@ -429,11 +432,12 @@ impl AppController {
         if self.self_ref.is_none() {
             return;
         }
+        if !downloads.drawer.is_open() {
+            downloads.unseen.push(entry.id.clone());
+        }
         downloads.transfers.push(transfer);
         downloads.list.add(entry);
-        if !downloads.drawer.is_open() {
-            downloads.unseen += 1;
-        }
+        self.end_lost_downloads();
         self.save_and_show_downloads();
         self.watch_progress();
     }
@@ -457,6 +461,10 @@ impl AppController {
 
     fn end_lost_downloads(&mut self) {
         let Downloads { list, transfers, .. } = &mut self.downloads;
+        for transfer in transfers.iter_mut().filter(|transfer| transfer.process.is_none()) {
+            let session = self.store.session_paths(&transfer.session_id);
+            transfer.process = network_process(&session.data_dir);
+        }
         let before = transfers.len();
         transfers.retain(|transfer| {
             let is_lost = transfer.is_lost();
@@ -494,7 +502,9 @@ impl AppController {
 
     pub(super) fn forget_downloads_of(&mut self, service_id: &str) {
         self.cancel_downloads("", |entry| entry.service_id == service_id);
-        self.downloads.list.remove_service(service_id);
+        let Downloads { list, unseen, .. } = &mut self.downloads;
+        list.remove_service(service_id);
+        unseen.retain(|id| list.get(id).is_some());
         self.save_and_show_downloads();
     }
 
