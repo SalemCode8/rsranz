@@ -154,20 +154,27 @@ impl AppController {
             }
             TrayEvent::ToggleDoNotDisturb => ctrl.borrow_mut().toggle_quiet(),
             TrayEvent::Quit => {
-                {
-                    let mut c = ctrl.borrow_mut();
-                    c.save_geometry();
-                    c.persist();
-                    c.shut_down();
-                }
-                // Closing the window instead would ask close_to_tray, and GTK ignores that for a
-                // window that was never shown.
-                if let Some(app) = window.application() {
-                    app.quit();
+                if !Self::ask_before_quit(ctrl) {
+                    Self::quit(ctrl);
                 }
             }
             // `guard_hidden_window` looks for itself: an icon can come and go without this event.
             TrayEvent::ShownChanged(_) => {}
+        }
+    }
+
+    pub(super) fn quit(ctrl: &Rc<RefCell<Self>>) {
+        let window = {
+            let mut c = ctrl.borrow_mut();
+            c.save_geometry();
+            c.persist();
+            c.shut_down();
+            c.window.clone()
+        };
+        // Closing the window instead would ask close_to_tray, and GTK ignores that for a window
+        // that was never shown.
+        if let Some(app) = window.application() {
+            app.quit();
         }
     }
 
@@ -238,6 +245,7 @@ impl AppController {
     }
 
     pub(super) fn shut_down(&mut self) {
+        self.stop_all_downloads();
         self.tray = None;
         self.pool.destroy_all();
         self.self_ref = None;

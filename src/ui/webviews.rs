@@ -48,6 +48,8 @@ pub struct WebViewPool {
     popouts: HashMap<String, gtk::Window>,
     favicons: HashMap<String, cairo::Surface>,
     custom_icons: HashMap<String, cairo::Surface>,
+    /// One that a running download still keeps is used again: two on the same files could clash.
+    contexts: HashMap<String, glib::WeakRef<WebContext>>,
     runtime: Rc<RefCell<HashMap<String, ServiceRuntime>>>,
     detaching_popouts: Rc<RefCell<HashMap<String, bool>>>,
     quiet: bool,
@@ -62,6 +64,7 @@ impl WebViewPool {
             popouts: HashMap::new(),
             favicons: HashMap::new(),
             custom_icons: HashMap::new(),
+            contexts: HashMap::new(),
             runtime: Rc::new(RefCell::new(HashMap::new())),
             detaching_popouts: Rc::new(RefCell::new(HashMap::new())),
             quiet: false,
@@ -108,14 +111,12 @@ impl WebViewPool {
         icons
     }
 
-    pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
-        if let Some(existing) = self.views.get(&service.id) {
-            self.apply_mute(existing, service.muted);
-            return existing.clone();
+    fn web_context(&mut self, service_id: &str) -> WebContext {
+        if let Some(context) = self.contexts.get(service_id).and_then(glib::WeakRef::upgrade) {
+            return context;
         }
-
-        let paths = self.store.session_paths(&service.id);
-        let session = self.store.create_session(&service.id);
+        let paths = self.store.session_paths(service_id);
+        let session = self.store.create_session(service_id);
 
         let data_manager = WebsiteDataManager::builder()
             .base_data_directory(paths.data_dir.to_string_lossy().as_ref())
@@ -139,7 +140,17 @@ impl WebViewPool {
 
         let context = WebContext::with_website_data_manager(&data_manager);
         context.set_favicon_database_directory(Some(paths.favicon_dir.to_string_lossy().as_ref()));
+        self.contexts.insert(service_id.to_string(), context.downgrade());
+        context
+    }
 
+    pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
+        if let Some(existing) = self.views.get(&service.id) {
+            self.apply_mute(existing, service.muted);
+            return existing.clone();
+        }
+
+        let context = self.web_context(&service.id);
         let view = WebView::builder()
             .web_context(&context)
             .settings(&settings_without_worker_notifications())
@@ -545,6 +556,7 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
         (Some('o'), true) => Some(ShellCommand::PopoutActive),
         (Some('r'), false) => Some(ShellCommand::ReloadActive),
         (Some('b'), false) => Some(ShellCommand::ToggleRail),
+        (Some('j'), false) => Some(ShellCommand::ToggleDownloads),
         (Some('+' | '='), _) => Some(ShellCommand::Zoom(ZoomStep::In)),
         (Some('-'), _) => Some(ShellCommand::Zoom(ZoomStep::Out)),
         (Some('0'), _) => Some(ShellCommand::Zoom(ZoomStep::Reset)),

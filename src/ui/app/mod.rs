@@ -1,4 +1,5 @@
 mod commands;
+mod downloads;
 mod header;
 mod modals;
 mod notifications;
@@ -64,6 +65,7 @@ pub struct AppController {
     loading_in_background: bool,
     notifications: notifications::Slots,
     watching_quiet_end: bool,
+    downloads: downloads::Downloads,
 }
 
 fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
@@ -180,23 +182,39 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
 
     root.pack_start(&rail, false, false, 0);
 
+    let weak_holder: Rc<RefCell<Option<std::rc::Weak<RefCell<AppController>>>>> =
+        Rc::new(RefCell::new(None));
+
+    let downloads = {
+        let holder = Rc::clone(&weak_holder);
+        downloads::Downloads::new(store.load_downloads(), move |action| {
+            if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                AppController::run_download_action(&rc, action);
+            }
+        })
+    };
+
     // Right main column: whisper-thin 36px header strip + stage.
     let main_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_col.set_hexpand(true);
     let header_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    header_box.style_context().add_class("header-strip");
-    main_col.pack_start(&header_box, false, false, 0);
+    // The header is rebuilt with every page title, but its download button stays.
+    let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header_row.style_context().add_class("header-strip");
+    header_row.pack_start(&header_box, true, true, 0);
+    header_row.pack_start(&downloads.button, false, false, 0);
+    main_col.pack_start(&header_row, false, false, 0);
 
     let stage_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     stage_box.set_hexpand(true);
     stage_box.set_vexpand(true);
     stage_box.style_context().add_class("stage-canvas");
-    main_col.pack_start(&stage_box, true, true, 0);
+    let stage_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    stage_row.pack_start(&stage_box, true, true, 0);
+    stage_row.pack_start(&downloads.drawer.root, false, false, 0);
+    main_col.pack_start(&stage_row, true, true, 0);
 
     root.pack_start(&main_col, true, true, 0);
-
-    let weak_holder: Rc<RefCell<Option<std::rc::Weak<RefCell<AppController>>>>> =
-        Rc::new(RefCell::new(None));
 
     let callbacks = WebViewCallbacks {
         on_runtime_changed: {
@@ -248,6 +266,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             Rc::new(move |service, view| {
                 if let Some(ctrl) = holder.borrow().as_ref() {
                     notifications::connect_view(ctrl, service, view);
+                    downloads::connect_view(ctrl, &service.id, view);
                 }
             })
         },
@@ -284,6 +303,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         loading_in_background: false,
         notifications: Default::default(),
         watching_quiet_end: false,
+        downloads,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
@@ -369,7 +389,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             if let Ok(mut c) = ctrl.try_borrow_mut() {
                 c.save_geometry();
             }
-            if AppController::close_to_tray(&ctrl) {
+            if AppController::close_to_tray(&ctrl) || AppController::ask_before_quit(&ctrl) {
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -399,6 +419,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
 
     AppController::start_quiet(&controller);
     AppController::start_notifications(&controller);
+    AppController::start_downloads(&controller);
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);
     root.show_all();
@@ -525,6 +546,7 @@ impl AppController {
         self.render_rail();
         self.render_header();
         self.render_stage();
+        self.show_downloads();
         self.load_in_background();
     }
 

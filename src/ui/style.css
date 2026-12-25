@@ -372,6 +372,82 @@ window {
   border-color: #5b6b82;
 }
 
+.pill-btn.has-news {
+  color: #0052bd;
+  border-color: #0066e6;
+}
+
+.pill-btn.is-active.has-news {
+  color: #ffffff;
+}
+
+/* Downloads drawer */
+.downloads-drawer {
+  background-color: #e6ecf3;
+  border-left: 1px solid #96a4b8;
+}
+
+.downloads-drawer scrolledwindow,
+.downloads-drawer viewport {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+}
+
+.downloads-top {
+  border-bottom: 1px solid #b6c2d3;
+  padding: 8px 12px;
+}
+
+.downloads-drawer .error-banner {
+  margin: 10px 12px;
+}
+
+.downloads-empty {
+  padding: 16px 12px;
+}
+
+.download-row {
+  border-bottom: 1px solid #c6d0dd;
+  padding: 10px 12px;
+}
+
+.download-name {
+  font-weight: 600;
+  color: #111827;
+}
+
+.download-row .pill-btn {
+  font-size: 11px;
+  min-height: 18px;
+  padding: 1px 8px;
+}
+
+.download-row .pill-btn.is-icon {
+  min-width: 18px;
+  padding: 1px 4px;
+}
+
+.download-row .is-error {
+  color: #b91c1c;
+}
+
+.download-row trough {
+  background-color: #c6d0dd;
+  background-image: none;
+  border: none;
+  border-radius: 3px;
+  min-height: 5px;
+}
+
+.download-row progress {
+  background-color: #0066e6;
+  background-image: none;
+  border: none;
+  border-radius: 3px;
+  min-height: 5px;
+}
+
 /* Primary & secondary buttons */
 .btn-primary {
   background-color: #0066e6;
@@ -935,6 +1011,47 @@ window.theme-dark,
 .theme-dark .pill-btn.is-search:hover {
   border-color: #5b6d8c;
   color: #f8fafc;
+}
+
+.theme-dark .pill-btn.has-news {
+  color: #93c5fd;
+  border-color: #3b82f6;
+}
+
+.theme-dark .pill-btn.is-active.has-news {
+  color: #ffffff;
+}
+
+.theme-dark .downloads-drawer {
+  background-color: #181e29;
+  border-left: 1px solid #2b3445;
+}
+
+.theme-dark .downloads-top,
+.theme-dark .download-row {
+  border-bottom-color: #2b3445;
+}
+
+.theme-dark .downloads-drawer .error-banner {
+  background-color: #451a1d;
+  border-color: #991b1b;
+  color: #fca5a5;
+}
+
+.theme-dark .download-name {
+  color: #f1f5f9;
+}
+
+.theme-dark .download-row .is-error {
+  color: #fca5a5;
+}
+
+.theme-dark .download-row trough {
+  background-color: #2b3445;
+}
+
+.theme-dark .download-row progress {
+  background-color: #3b82f6;
 }
 
 .theme-dark .stage-canvas {

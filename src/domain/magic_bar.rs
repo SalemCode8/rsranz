@@ -49,6 +49,7 @@ pub enum MagicBarAction {
     ToggleTheme,
     SetQuiet(QuietChoice),
     OpenSettings,
+    OpenDownloads,
     ToggleRail,
 }
 
@@ -405,6 +406,19 @@ pub fn build_magic_bar_items(
             shortcut: Some("Ctrl+B".to_string()),
             status_tag: None,
             action: MagicBarAction::ToggleRail,
+        },
+        MagicBarItem {
+            id: "act:downloads".to_string(),
+            group: MagicBarGroup::Actions,
+            title: "Downloads".to_string(),
+            subtitle: "Files that you downloaded from your services".to_string(),
+            keywords: vec!["files".to_string(), "save".to_string(), "progress".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: Some("Ctrl+J".to_string()),
+            status_tag: None,
+            action: MagicBarAction::OpenDownloads,
         },
         MagicBarItem {
             id: "act:settings".to_string(),
@@ -1059,6 +1073,16 @@ mod tests {
         assert_eq!(item.action, MagicBarAction::ToggleRail);
         state.settings.rail_collapsed = true;
         assert_eq!(found(&state).title, "Show sidebar");
+    }
+
+    #[test]
+    fn downloads_are_found_by_name_and_among_all_actions() {
+        let state = AppState::initial_with_id(seq_id());
+        for query in [">", "downloads", ">files"] {
+            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            let found = res.items.iter().any(|i| i.action == MagicBarAction::OpenDownloads);
+            assert!(found, "{query}");
+        }
     }
 
     #[test]

@@ -342,6 +342,7 @@ impl AppController {
                                 );
                             }
                             if !c.state.is_enabled(&svc_id) {
+                                c.stop_downloads_of(&svc_id);
                                 c.pool.hibernate(&svc_id);
                             }
                             if let Some(updated) =
@@ -380,6 +381,7 @@ impl AppController {
                     // In this order a crash leaves the service whole or its deletion finished later.
                     let _ = c.store.note_deletion(&svc_id);
                     c.persist();
+                    c.forget_downloads_of(&svc_id);
                     c.pool.destroy_service(&svc_id);
                     c.save_and_render();
                 }
