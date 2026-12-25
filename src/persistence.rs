@@ -1,7 +1,8 @@
 use std::cell::RefCell;
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
@@ -15,6 +16,7 @@ pub struct SessionPaths {
     pub data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub favicon_dir: PathBuf,
+    pub cookie_file: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -57,9 +59,31 @@ impl StateStore {
     pub fn session_paths(&self, service_id: &str) -> SessionPaths {
         let root = self.base_dir.join("sessions").join(service_id);
         SessionPaths {
+            cookie_file: root.join("data/cookies.sqlite"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             favicon_dir: root.join("favicons"),
+        }
+    }
+
+    /// Creates the folders of a session. The data folder holds logins, so only its owner may open it.
+    pub fn create_session(&self, service_id: &str) -> io::Result<SessionPaths> {
+        let paths = self.session_paths(service_id);
+        for dir in [&paths.data_dir, &paths.cache_dir, &paths.favicon_dir] {
+            fs::create_dir_all(dir)?;
+        }
+        fs::set_permissions(&paths.data_dir, fs::Permissions::from_mode(0o700))?;
+        Ok(paths)
+    }
+
+    /// Permanently deletes the logins, site data and cache of a service.
+    pub fn remove_session(&self, service_id: &str) -> io::Result<()> {
+        if !names_one_folder(service_id) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "unusual service id"));
+        }
+        match fs::remove_dir_all(self.base_dir.join("sessions").join(service_id)) {
+            Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
         }
     }
 
@@ -113,6 +137,12 @@ impl StateStore {
         self.replaceable.replace(Some(serialized.into_bytes()));
         Ok(())
     }
+}
+
+/// Ids come from a file the user can edit. Any other id could point outside its session folder.
+pub fn names_one_folder(service_id: &str) -> bool {
+    let first = Path::new(service_id).components().next();
+    !service_id.contains('/') && matches!(first, Some(Component::Normal(_)))
 }
 
 fn unique_temp_path(target: &Path) -> PathBuf {
@@ -235,8 +265,6 @@ mod tests {
 
     #[test]
     fn save_fails_and_keeps_original_when_backup_fails() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = temp_dir();
         let store = StateStore::with_base_dir(&dir);
         fs::write(store.state_path(), "{broken json").unwrap();
@@ -252,8 +280,6 @@ mod tests {
 
     #[test]
     fn save_fails_and_keeps_valid_state_that_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = temp_dir();
         let store = StateStore::with_base_dir(&dir);
         store.save(&AppState::initial()).unwrap();
@@ -281,8 +307,6 @@ mod tests {
 
     #[test]
     fn save_backs_up_state_that_became_loadable_after_load() {
-        use std::os::unix::fs::PermissionsExt;
-
         let good = serde_json::to_vec(&AppState::initial()).unwrap();
 
         let dir = temp_dir();
@@ -360,6 +384,56 @@ mod tests {
             store.save(&state).unwrap();
             assert_eq!(dir_entries(&dir), [store.state_path()]);
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn session_data_is_private_even_when_the_folder_already_existed() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        let data = store.session_paths("svc").data_dir;
+        fs::create_dir_all(&data).unwrap();
+        fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+        let paths = store.create_session("svc").unwrap();
+        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(paths.cache_dir.is_dir() && paths.favicon_dir.is_dir());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remove_session_deletes_everything_of_that_service_only() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.remove_session("never-opened").unwrap();
+        for id in ["gone", "kept"] {
+            let paths = store.create_session(id).unwrap();
+            fs::write(&paths.cookie_file, "db").unwrap();
+            fs::write(paths.cache_dir.join("page"), "x").unwrap();
+        }
+        store.remove_session("gone").unwrap();
+        assert_eq!(dir_entries(&dir.join("sessions")), [dir.join("sessions/kept")]);
+        assert!(store.session_paths("kept").cookie_file.is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn remove_session_refuses_ids_that_name_other_folders() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(dir.join("app"));
+        store.save(&AppState::initial()).unwrap();
+        let victim = dir.join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        store.create_session("kept").unwrap();
+        let absolute = victim.to_string_lossy().into_owned();
+        for id in ["", ".", "..", "../..", "../../victim", "kept/..", "kept/data", "./kept", &absolute] {
+            assert!(store.remove_session(id).is_err(), "{id:?}");
+        }
+        assert!(victim.is_dir() && store.state_path().is_file());
+        assert!(store.session_paths("kept").data_dir.is_dir());
+
+        std::os::unix::fs::symlink(&victim, dir.join("app/sessions/link")).unwrap();
+        store.remove_session("link").unwrap();
+        assert!(victim.is_dir());
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs Switchboard for the current user, or removes it again with --uninstall.
 set -euo pipefail
+unset CDPATH
 
 fail() {
   printf 'install.sh: %s\n' "$1" >&2
@@ -20,6 +21,8 @@ esac
 [[ ${HOME:-} == /* ]] || fail 'HOME is not set to an absolute path.'
 data_home=${XDG_DATA_HOME:-}
 [[ $data_home == /* ]] || data_home=$HOME/.local/share
+config_home=${XDG_CONFIG_HOME:-}
+[[ $config_home == /* ]] || config_home=$HOME/.config
 
 packaging=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(dirname -- "$packaging")
@@ -29,6 +32,7 @@ hicolor=$data_home/icons/hicolor
 scalable_icon=$hicolor/scalable/apps/switchboard-native.svg
 applications=$data_home/applications
 desktop_file=$applications/switchboard-native.desktop
+autostart_entry=$config_home/autostart/switchboard-native.desktop
 
 case $binary in
   *[\"\`\$\\%[:cntrl:]]*) fail "A desktop file cannot start a program from $bin_dir." ;;
@@ -71,6 +75,10 @@ refresh_caches() {
 if [[ $action == uninstall ]]; then
   is_installed || fail "Switchboard was not installed here by this script ($desktop_file)."
   rm -f -- "$binary" "$scalable_icon"
+  # The app writes this entry itself; one that starts another copy of the app is left alone.
+  if [[ -f $autostart_entry ]] && grep -qxF -- "Exec=\"$binary\"" "$autostart_entry"; then
+    rm -f -- "$autostart_entry"
+  fi
   for size in 48 128 256; do
     rm -f -- "$hicolor/${size}x$size/apps/switchboard-native.png"
   done
@@ -85,7 +93,9 @@ if [[ -e $binary || -L $binary ]] && ! is_installed; then
 fi
 
 cd -- "$repo"
-cargo build --release --offline --target-dir "$repo/target"
+# An explicit target fixes the output folder, whatever build target the user has configured.
+host=$(rustc -vV | sed -n 's/^host: //p')
+cargo build --release --offline --target "$host" --target-dir "$repo/target"
 
 desktop_entry=$(exec_line=$exec_line awk '/^Exec=/ { print ENVIRON["exec_line"]; next } { print }' \
   "$packaging/switchboard-native.desktop")
@@ -95,7 +105,7 @@ for size in 48 128 256; do
 done
 put 644 "$packaging/switchboard-native.svg" "$scalable_icon"
 put 644 <(printf '%s\n' "$desktop_entry") "$desktop_file"
-put 755 "$repo/target/release/switchboard-native" "$binary"
+put 755 "$repo/target/$host/release/switchboard-native" "$binary"
 refresh_caches
 
 printf 'Installed %s\n' "$binary"

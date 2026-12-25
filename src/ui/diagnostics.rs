@@ -268,7 +268,10 @@ impl Page {
         let page = Rc::clone(self);
         glib::spawn_future_local(async move {
             let response = chooser.run_future().await;
-            let target = chooser.file().filter(|_| response == gtk::ResponseType::Accept);
+            // GTK has already destroyed a dismissed dialog, so it must not be asked for a file.
+            let target = (response == gtk::ResponseType::Accept)
+                .then(|| chooser.file())
+                .flatten();
             chooser.close();
             let Some(file) = target else {
                 return;
