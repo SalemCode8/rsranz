@@ -316,6 +316,8 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
 
 pub fn build_icon(icon: Icon, size: i32) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
+    // With a window of its own, an icon put into a visible button would take the button's clicks.
+    area.set_has_window(false);
     area.set_size_request(size, size);
     area.set_halign(gtk::Align::Center);
     area.set_valign(gtk::Align::Center);
