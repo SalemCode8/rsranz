@@ -22,7 +22,8 @@ use crate::domain::types::{
 use crate::persistence::StateStore;
 
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
-const DELETE_REPEATS: u32 = 5;
+/// Service workers were seen writing for 10 s after their page was gone.
+const DELETE_REPEATS: u32 = 15;
 
 pub struct WebViewCallbacks {
     pub on_runtime_changed: Rc<dyn Fn()>,

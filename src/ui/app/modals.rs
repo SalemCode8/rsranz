@@ -247,6 +247,9 @@ impl AppController {
             move || {
                 let mut c = ctrl.borrow_mut();
                 if c.state.delete_service(&svc_id).is_ok() {
+                    // In this order a crash leaves the service whole or its deletion finished later.
+                    let _ = c.store.note_deletion(&svc_id);
+                    c.persist();
                     c.pool.destroy_service(&svc_id);
                     c.save_and_render();
                 }

@@ -77,32 +77,52 @@ impl StateStore {
         Ok(paths)
     }
 
+    /// Makes the next start delete the data of a service, if the state file no longer names it.
+    pub fn note_deletion(&self, service_id: &str) -> io::Result<()> {
+        if !names_one_folder(service_id) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "unusual service id"));
+        }
+        let notes = self.base_dir.join(DELETED_DIR);
+        fs::create_dir_all(&notes)?;
+        fs::write(notes.join(service_id), "")
+    }
+
     /// Permanently deletes the logins, site data and cache of a service. WebKit may still be
     /// writing to the folder, so a note for `finish_deletions` stays behind.
     pub fn remove_session(&self, service_id: &str) -> io::Result<()> {
         if !names_one_folder(service_id) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "unusual service id"));
         }
-        let notes = self.base_dir.join(DELETED_DIR);
-        let noted = fs::create_dir_all(&notes).and_then(|()| fs::write(notes.join(service_id), ""));
+        let noted = self.note_deletion(service_id);
         match fs::remove_dir_all(self.base_dir.join("sessions").join(service_id)) {
             Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
             _ => noted,
         }
     }
 
-    /// Finishes the deletions of earlier runs. Call it before any page is loaded.
+    /// Finishes the deletions of earlier runs. Call it before any page is loaded. A service that the
+    /// state file names again came back with a backup, so its data is kept.
     pub fn finish_deletions(&self) -> io::Result<()> {
         let notes = match fs::read_dir(self.base_dir.join(DELETED_DIR)) {
             Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
             notes => notes?,
         };
+        let state = match fs::read(self.state_path()) {
+            Err(err) if err.kind() == ErrorKind::NotFound => Vec::new(),
+            raw => raw?,
+        };
+        let state = String::from_utf8_lossy(&state);
         let mut outcome = Ok(());
         for note in notes {
             let note = note?;
-            let finished = self
-                .remove_session(&note.file_name().to_string_lossy())
-                .and_then(|()| fs::remove_file(note.path()));
+            let name = note.file_name();
+            let id = name.to_string_lossy();
+            let deleted = if state.contains(&format!("\"{id}\"")) {
+                Ok(())
+            } else {
+                self.remove_session(&id)
+            };
+            let finished = deleted.and_then(|()| fs::remove_file(note.path()));
             if finished.is_err() {
                 outcome = finished;
             }
@@ -456,6 +476,31 @@ mod tests {
         store.finish_deletions().unwrap();
         assert!(dir.join("sessions/gone").is_dir(), "a finished deletion must not run again");
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_deletions_spares_a_service_restored_from_a_backup() {
+        let mut state = AppState::initial();
+        state
+            .create_service("Linear", "linear.app", None, "", "", true, || "back".to_string())
+            .unwrap();
+        let listed = serde_json::to_string(&state).unwrap();
+        // The second one is cut off, so the app cannot load it.
+        for restored in [listed.as_str(), &listed[..listed.len() - 1]] {
+            let dir = temp_dir();
+            let store = StateStore::with_base_dir(&dir);
+            store.remove_session("back").unwrap();
+            let paths = store.create_session("back").unwrap();
+            fs::write(&paths.cookie_file, "db").unwrap();
+            fs::write(store.state_path(), restored).unwrap();
+            store.finish_deletions().unwrap();
+            assert!(paths.cookie_file.is_file());
+
+            fs::remove_file(store.state_path()).unwrap();
+            store.finish_deletions().unwrap();
+            assert!(paths.cookie_file.is_file(), "the note must be gone");
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 
     #[test]
