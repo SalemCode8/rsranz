@@ -20,9 +20,8 @@ use crate::domain::downloads::{
 use crate::domain::state::new_id;
 use crate::domain::tabs::TABS_SESSION;
 use crate::platform::downloads::{
-    download_folder, is_network_process_running, is_there, network_process,
-    open_with_default_program, opening_of, partial_path, place,
-    remove_partial, show_in_folder,
+    download_folder, is_network_process_running, is_there, open_with_default_program,
+    opening_of, partial_path, place, remove_partial, show_in_folder, writing_process,
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::downloads::{DownloadAction, DownloadRow, DownloadsDrawer};
@@ -43,22 +42,25 @@ enum Phase {
 /// A download that WebKit still works on.
 struct Transfer {
     id: String,
-    session_id: String,
     download: WebKitDownload,
     phase: Rc<Cell<Phase>>,
-    /// Not known until the process has opened files of the session.
-    process: Option<u32>,
+    /// Not known until the process has created the file.
+    process: Rc<Cell<Option<u32>>>,
     speed: Speed,
     /// Keeps the network session of a service that goes to sleep meanwhile.
     _context: WebContext,
 }
 
 impl Transfer {
+    /// Without a known process this could crash, so the download is then cancelled by its next
+    /// signal, or thrown away when it ends.
     fn cancel(&self) -> bool {
         let is_active = self.phase.get() == Phase::Active;
         if is_active {
             self.phase.set(Phase::Cancelled);
-            self.download.cancel();
+            if self.process.get().is_some() {
+                self.download.cancel();
+            }
         }
         is_active
     }
@@ -70,8 +72,8 @@ impl Transfer {
     /// Whether the process that downloads is gone. WebKit does not tell, and crashes when such a
     /// download is cancelled.
     fn is_lost(&self) -> bool {
-        self.phase.get() == Phase::Active
-            && self.process.is_some_and(|id| !is_network_process_running(id))
+        self.phase.get() != Phase::Ended
+            && self.process.get().is_some_and(|id| !is_network_process_running(id))
     }
 }
 
@@ -215,12 +217,12 @@ fn follow(
         url,
     };
     let phase = Rc::new(Cell::new(Phase::Active));
+    let process = Rc::new(Cell::new(None));
     let transfer = Transfer {
         id: id.clone(),
-        session_id: service_id.to_string(),
         download: download.clone(),
         phase: Rc::clone(&phase),
-        process: None,
+        process: Rc::clone(&process),
         speed: Speed::default(),
         _context: context.clone(),
     };
@@ -237,7 +239,12 @@ fn follow(
     {
         let (ctrl, id) = (ctrl.clone(), id.clone());
         let (target, failure) = (Rc::clone(&target), Rc::clone(&failure));
+        let phase = Rc::clone(&phase);
         download.connect_decide_destination(move |download, suggested| {
+            if phase.get() == Phase::Cancelled {
+                download.cancel();
+                return true;
+            }
             let name = safe_file_name(suggested);
             let folder = download_folder().map_err(|err| err.to_string());
             let partial = folder.and_then(|folder| {
@@ -256,6 +263,17 @@ fn follow(
             let id = id.clone();
             later(&ctrl, move |c| c.download_named(&id, name));
             true
+        });
+    }
+    {
+        let (target, phase, id) = (Rc::clone(&target), Rc::clone(&phase), id.clone());
+        download.connect_created_destination(move |download, _| {
+            let folder = target.borrow().as_ref().map(|(folder, _)| folder.clone());
+            let partial = folder.map(|folder| partial_path(&folder, &id));
+            process.set(partial.and_then(|partial| writing_process(&partial)));
+            if phase.get() == Phase::Cancelled && process.get().is_some() {
+                download.cancel();
+            }
         });
     }
     {
@@ -437,7 +455,6 @@ impl AppController {
         }
         downloads.transfers.push(transfer);
         downloads.list.add(entry);
-        self.end_lost_downloads();
         self.save_and_show_downloads();
         self.watch_progress();
     }
@@ -461,10 +478,6 @@ impl AppController {
 
     fn end_lost_downloads(&mut self) {
         let Downloads { list, transfers, .. } = &mut self.downloads;
-        for transfer in transfers.iter_mut().filter(|transfer| transfer.process.is_none()) {
-            let session = self.store.session_paths(&transfer.session_id);
-            transfer.process = network_process(&session.data_dir);
-        }
         let before = transfers.len();
         transfers.retain(|transfer| {
             let is_lost = transfer.is_lost();

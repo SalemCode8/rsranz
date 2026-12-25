@@ -7,7 +7,9 @@ use gtk::{gdk, glib};
 
 use super::AppController;
 use crate::domain::state::{new_id, ServiceUpdate};
-use crate::domain::types::{AppSettings, RailEntry, RailSeparator, ServiceItem, Workspace};
+use crate::domain::types::{
+    AppSettings, BrowserTab, RailEntry, RailSeparator, ServiceItem, Workspace,
+};
 use crate::platform::autostart;
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
@@ -385,13 +387,22 @@ impl AppController {
     }
 
     fn confirm_delete_service(ctrl: &Rc<RefCell<Self>>, service: &ServiceItem) {
-        let window = ctrl.borrow().window.clone();
+        let (window, has_tabs) = {
+            let c = ctrl.borrow();
+            let is_own = |tab: &BrowserTab| tab.service_id.as_ref() == Some(&service.id);
+            (c.window.clone(), c.state.tabs.iter().any(is_own))
+        };
+        let mut message =
+            "Its saved logins, site data and cache on this computer are deleted for good.".to_string();
+        if has_tabs {
+            message.push_str(" Its browser tabs are closed, too.");
+        }
         let ctrl = Rc::clone(ctrl);
         let svc_id = service.id.clone();
         open_confirm_dialog(
             window.upcast_ref(),
             &format!("Delete {}?", service.name),
-            "Its saved logins, site data and cache on this computer are deleted for good.",
+            &message,
             "Delete service",
             move || {
                 let mut c = ctrl.borrow_mut();

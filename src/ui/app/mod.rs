@@ -23,7 +23,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
-use crate::domain::tabs::PageProblem;
+use crate::domain::tabs::{PageProblem, TabOrigins};
 use crate::domain::types::{
     AppState, RailEntry, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
@@ -68,8 +68,7 @@ pub struct AppController {
     header_box: gtk::Box,
     tab_bar: tabs::TabBar,
     tabs_unsaved: bool,
-    /// The tab that was opened last, and the one that was active before it.
-    before_last_tab: Option<(String, Option<String>)>,
+    tab_origins: TabOrigins,
     header_actions: gtk::Box,
     status_box: gtk::Box,
     status_shown: Vec<activity::Status>,
@@ -388,7 +387,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         quiet_btn,
         header_box,
         tab_bar,
-        before_last_tab: None,
+        tab_origins: TabOrigins::default(),
         tabs_unsaved: false,
         header_actions,
         status_box,

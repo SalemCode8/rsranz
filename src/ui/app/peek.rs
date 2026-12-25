@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
@@ -15,6 +16,7 @@ use crate::ui::webviews::{ViewId, WebViewPool, FIND_HOST_CLASS};
 
 /// For one service or tab. A sign-in window can open another one.
 const MAX_PEEKS: usize = 3;
+const KEY_PRESS_ENDS: Duration = Duration::from_millis(100);
 
 /// A page that floats over the stage: a preview of a link, or a window that a script opened.
 pub(super) struct Peek {
@@ -166,7 +168,14 @@ impl AppController {
         if !window.is_active() {
             show_window(&window);
         }
-        Self::focus_peek(ctrl);
+        // WebKit sends a key press again after the page has seen it. If the keyboard has moved on by
+        // then, the page that opened this one takes its next key for that and drops it.
+        let weak = Rc::downgrade(ctrl);
+        glib::timeout_add_local_once(KEY_PRESS_ENDS, move || {
+            if let Some(ctrl) = weak.upgrade() {
+                Self::focus_peek(&ctrl);
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

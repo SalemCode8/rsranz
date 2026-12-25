@@ -226,8 +226,8 @@ impl WebViewPool {
             settings.set_enable_media_stream(true);
             settings.set_enable_developer_extras(true);
         }
+        self.apply_mute(&view, service.is_some_and(|service| service.muted));
         if let Some(service) = service {
-            self.apply_mute(&view, service.muted);
             view.set_zoom_level(zoom_level(&service.options));
             apply_page_options(&view, &service.options);
         }
@@ -583,11 +583,14 @@ impl WebViewPool {
         }
     }
 
-    /// Silences every service, now and later, whatever its own mute setting is.
+    /// Silences every page, now and later, whatever the mute setting of its service is.
     pub fn set_quiet(&mut self, quiet: bool, services: &[ServiceItem]) {
         self.quiet = quiet;
         for service in services {
             self.set_muted(&service.id, service.muted);
+        }
+        for view in self.views_without_service() {
+            self.apply_mute(view, false);
         }
     }
 

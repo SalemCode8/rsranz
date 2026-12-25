@@ -230,6 +230,10 @@ impl WebViewPool {
         self.views.get(service_id).into_iter().chain(pages.map(|page| &page.view))
     }
 
+    pub(super) fn views_without_service(&self) -> impl Iterator<Item = &WebView> {
+        self.pages.values().filter(|page| page.service_id.is_none()).map(|page| &page.view)
+    }
+
     pub fn load_page(&self, id: &str, url: &str) {
         if let Some(page) = self.pages.get(id) {
             page.begin();

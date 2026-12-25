@@ -30,9 +30,14 @@ pub fn partial_path(folder: &Path, id: &str) -> PathBuf {
 
 /// Deletes what is left of a download that did not finish.
 pub fn remove_partial(partial: &Path) {
-    let _ = fs::remove_file(partial);
-    // WebKit writes to a second file until it has everything.
-    let _ = fs::remove_file(partial.with_extension("part.wkdownload"));
+    for file in unfinished_files(partial) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// WebKit writes to a second file until it has everything.
+fn unfinished_files(partial: &Path) -> [PathBuf; 2] {
+    [partial.to_path_buf(), partial.with_extension("part.wkdownload")]
 }
 
 /// Gives a finished download its name, or the next free one like it.
@@ -58,20 +63,19 @@ pub fn place(partial: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// The process of WebKit through which a session loads and downloads. WebKit runs one for each
-/// session and does not tell which, but only that one has files of the session open.
-pub fn network_process(session: &Path) -> Option<u32> {
+/// The process of WebKit that writes a download. WebKit runs one for each session and does not
+/// tell which, but only that one has the file open.
+pub fn writing_process(partial: &Path) -> Option<u32> {
+    let files: Vec<_> =
+        unfinished_files(partial).iter().filter_map(|file| file.canonicalize().ok()).collect();
     let entries = fs::read_dir("/proc").ok()?.flatten();
     let mut ids = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-    ids.find(|id| is_network_process_running(*id) && has_open_file_in(*id, session))
+    ids.find(|id| is_network_process_running(*id) && has_open(*id, &files))
 }
 
-fn has_open_file_in(id: u32, folder: &Path) -> bool {
-    let Ok(folder) = folder.canonicalize() else {
-        return false;
-    };
-    let files = fs::read_dir(format!("/proc/{id}/fd")).into_iter().flatten().flatten();
-    files.filter_map(|file| fs::read_link(file.path()).ok()).any(|path| path.starts_with(&folder))
+fn has_open(id: u32, files: &[PathBuf]) -> bool {
+    let open = fs::read_dir(format!("/proc/{id}/fd")).into_iter().flatten().flatten();
+    open.filter_map(|file| fs::read_link(file.path()).ok()).any(|path| files.contains(&path))
 }
 
 pub fn is_network_process_running(id: u32) -> bool {
@@ -260,18 +264,17 @@ mod tests {
     }
 
     #[test]
-    fn a_process_belongs_to_the_session_it_has_files_open_in() {
+    fn a_process_is_known_by_the_file_it_has_open() {
         let dir = temp_dir();
-        let (one, other) = (dir.join("one"), dir.join("one-more"));
-        for session in [&one, &other] {
-            fs::create_dir_all(session).unwrap();
-        }
-        symlink(&one, dir.join("link")).unwrap();
-        let _open = fs::File::create(one.join("cookies.sqlite")).unwrap();
+        let (partial, other) = (partial_path(&dir, "one"), partial_path(&dir, "other"));
+        let [_, second] = unfinished_files(&partial);
+        let _open = fs::File::create(&second).unwrap();
+        fs::write(&other, "").unwrap();
         let id = std::process::id();
-        assert!(has_open_file_in(id, &one) && has_open_file_in(id, &dir.join("link")));
-        assert!(!has_open_file_in(id, &other) && !has_open_file_in(id, &dir.join("missing")));
-        assert!(!has_open_file_in(0, &one));
+        assert!(has_open(id, &[partial.clone(), second.canonicalize().unwrap()]));
+        assert!(!has_open(id, &unfinished_files(&other)) && !has_open(id, &[]));
+        // Only a process of WebKit counts.
+        assert_eq!(writing_process(&partial), None);
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -308,7 +308,7 @@ impl AppController {
             let Ok(id) = c.state.open_tab(url, from_service, new_id) else {
                 return;
             };
-            c.before_last_tab = Some((id, before));
+            c.tab_origins.opened(&id, before);
             c.save_and_render();
             c.window.clone()
         };
@@ -331,6 +331,7 @@ impl AppController {
         {
             let mut c = ctrl.borrow_mut();
             c.state.close_tab(tab_id);
+            c.tab_origins.ended(tab_id);
             c.pool.unload_page(tab_id);
             c.save_and_render();
         }
@@ -342,8 +343,8 @@ impl AppController {
         let was_active = {
             let mut c = ctrl.borrow_mut();
             let was_active = c.state.active_tab_id.as_deref() == Some(tab_id);
-            match c.before_last_tab.take_if(|(id, _)| id == tab_id) {
-                Some((_, before)) => c.state.close_tab_and_return(tab_id, before.as_deref()),
+            match c.tab_origins.ended(tab_id) {
+                Some(before) => c.state.close_tab_and_return(tab_id, before.as_deref()),
                 None => c.state.close_tab(tab_id),
             }
             c.pool.unload_page(tab_id);

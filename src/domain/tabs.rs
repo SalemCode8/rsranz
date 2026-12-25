@@ -171,6 +171,26 @@ pub fn page_label(title: &str) -> String {
     one_line(&title.replace(is_direction, ""), MAX_LABEL)
 }
 
+/// What was on screen before each tab opened: another tab, or none for a service.
+#[derive(Debug, Default)]
+pub struct TabOrigins(Vec<(String, Option<String>)>);
+
+impl TabOrigins {
+    pub fn opened(&mut self, tab_id: &str, before: Option<String>) {
+        self.0.push((tab_id.to_string(), before));
+    }
+
+    /// Forgets a tab. The tabs that were opened from it go back to where it came from.
+    pub fn ended(&mut self, tab_id: &str) -> Option<Option<String>> {
+        let index = self.0.iter().position(|(id, _)| id == tab_id)?;
+        let (_, before) = self.0.remove(index);
+        for (_, other) in self.0.iter_mut().filter(|(_, other)| other.as_deref() == Some(tab_id)) {
+            other.clone_from(&before);
+        }
+        Some(before)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageProblem {
     /// The address that did not load, and why.
@@ -638,6 +658,26 @@ mod tests {
         }
         base.close_tab_and_return("one", None);
         assert_eq!(base.active_tab_id.as_deref(), Some("three"));
+    }
+
+    #[test]
+    fn tabs_that_opened_one_another_go_back_to_the_place_of_the_first() {
+        for order in [["one", "two", "three"], ["three", "two", "one"], ["two", "one", "three"]] {
+            let mut state = state();
+            open(&mut state, "old", "", None);
+            state.active_tab_id = None;
+            let mut origins = TabOrigins::default();
+            for id in ["one", "two", "three"] {
+                origins.opened(id, state.active_tab_id.clone());
+                open(&mut state, id, "", None);
+            }
+            for id in order {
+                let before = origins.ended(id).expect(id);
+                state.close_tab_and_return(id, before.as_deref());
+            }
+            assert_eq!((state.active_tab_id.as_deref(), ids(&state)), (None, vec!["old"]), "{order:?}");
+            assert!(origins.ended("one").is_none() && origins.ended("old").is_none());
+        }
     }
 
     #[test]
