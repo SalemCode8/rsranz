@@ -74,6 +74,54 @@ pub const SERVICE_CATALOG: &[ServicePreset] = &[
         custom: false,
     },
     ServicePreset {
+        id: "element",
+        name: "Element",
+        url: "https://app.element.io",
+        color: "#0DBD8B",
+        initials: "EL",
+        custom: false,
+    },
+    ServicePreset {
+        id: "mattermost",
+        name: "Mattermost",
+        url: "",
+        color: "#166DE0",
+        initials: "MM",
+        custom: false,
+    },
+    ServicePreset {
+        id: "zulip",
+        name: "Zulip",
+        url: "",
+        color: "#6492FE",
+        initials: "ZU",
+        custom: false,
+    },
+    ServicePreset {
+        id: "nextcloud",
+        name: "Nextcloud",
+        url: "",
+        color: "#0082C9",
+        initials: "NC",
+        custom: false,
+    },
+    ServicePreset {
+        id: "roundcube",
+        name: "Roundcube",
+        url: "",
+        color: "#37BEFF",
+        initials: "RC",
+        custom: false,
+    },
+    ServicePreset {
+        id: "rocketchat",
+        name: "Rocket.Chat",
+        url: "",
+        color: "#F5455C",
+        initials: "RO",
+        custom: false,
+    },
+    ServicePreset {
         id: "custom",
         name: "Custom website",
         url: "",
@@ -82,3 +130,21 @@ pub const SERVICE_CATALOG: &[ServicePreset] = &[
         custom: true,
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::types::normalize_service_url;
+
+    #[test]
+    fn self_hosted_templates_leave_the_address_to_the_user() {
+        for name in ["Mattermost", "Zulip", "Nextcloud", "Roundcube", "Rocket.Chat"] {
+            let preset = SERVICE_CATALOG.iter().find(|p| p.name == name).unwrap();
+            assert!(preset.is_self_hosted(), "{name}");
+        }
+        assert!(SERVICE_CATALOG.iter().any(|p| p.name == "Element"));
+        for preset in SERVICE_CATALOG {
+            assert_eq!(preset.url.is_empty(), normalize_service_url(preset.url).is_err());
+        }
+    }
+}

@@ -260,7 +260,9 @@ impl AppController {
             } else {
                 None
             };
-            let badge = runtime.get(&service.id).map(|m| m.badge).unwrap_or_default();
+            let badge = service
+                .options
+                .visible_badge(runtime.get(&service.id).map(|m| m.badge).unwrap_or_default());
 
             let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
             slot.style_context().add_class("service-slot");
@@ -289,7 +291,14 @@ impl AppController {
                 tile.style_context().add_class("is-hibernated");
             }
 
+            if !service.options.enabled {
+                tile.style_context().add_class("is-disabled");
+            }
+
             let mut tooltip = service.name.clone();
+            if !service.options.enabled {
+                tooltip.push_str(" (disabled)");
+            }
             if is_hibernated {
                 tooltip.push_str(" (hibernated)");
             }

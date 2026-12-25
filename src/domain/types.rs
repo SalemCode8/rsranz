@@ -71,6 +71,14 @@ pub struct ServiceItem {
 
 pub const ZOOM_MIN_PERCENT: u16 = 30;
 pub const ZOOM_MAX_PERCENT: u16 = 300;
+const ZOOM_STEP_PERCENT: u16 = 10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomStep {
+    In,
+    Out,
+    Reset,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,6 +107,46 @@ impl Default for ServiceOptions {
             custom_css: String::new(),
             custom_js: String::new(),
         }
+    }
+}
+
+impl ServiceOptions {
+    pub fn sanitized(self) -> Self {
+        Self {
+            zoom_percent: self.zoom_percent.clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT),
+            user_agent: self.user_agent.replace(char::is_control, "").trim().to_string(),
+            // WebKit takes both as C strings.
+            custom_css: self.custom_css.replace('\0', ""),
+            custom_js: self.custom_js.replace('\0', ""),
+            ..self
+        }
+    }
+
+    /// The badge to show for what a page reports. Hidden counts still light the activity dot.
+    pub fn visible_badge(&self, badge: BadgeCounts) -> BadgeCounts {
+        if !self.enabled {
+            return BadgeCounts::default();
+        }
+        let direct = if self.show_unread_count { badge.direct } else { 0 };
+        BadgeCounts {
+            direct,
+            indirect: self.show_activity_dot
+                && (badge.indirect || (badge.direct > 0 && direct == 0)),
+        }
+    }
+
+    pub fn zoomed(&self, step: ZoomStep) -> u16 {
+        match step {
+            ZoomStep::In => self.zoom_percent.saturating_add(ZOOM_STEP_PERCENT),
+            ZoomStep::Out => self.zoom_percent.saturating_sub(ZOOM_STEP_PERCENT),
+            ZoomStep::Reset => 100,
+        }
+        .clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT)
+    }
+
+    pub fn needs_reload(&self, previous: &Self) -> bool {
+        (&self.user_agent, &self.custom_css, &self.custom_js)
+            != (&previous.user_agent, &previous.custom_css, &previous.custom_js)
     }
 }
 
@@ -258,6 +306,13 @@ pub struct ServicePreset {
     pub custom: bool,
 }
 
+impl ServicePreset {
+    /// Everyone runs their own server, so the template has no address.
+    pub fn is_self_hosted(&self) -> bool {
+        self.url.is_empty() && !self.custom
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellCommand {
     ToggleMagicBar,
@@ -266,6 +321,7 @@ pub enum ShellCommand {
     PopoutActive,
     ReloadActive,
     ToggleRail,
+    Zoom(ZoomStep),
     SwitchIndex(usize),
 }
 
@@ -293,6 +349,8 @@ pub enum DomainError {
     SplitWorkspaceMismatch,
     #[error("Bring back popped-out services before using split view.")]
     SplitPoppedOut,
+    #[error("Enable this service first.")]
+    ServiceDisabled,
 }
 
 fn looks_like_host_port(value: &str) -> bool {
@@ -451,6 +509,47 @@ mod tests {
     fn normalize_workspace_icon_lowercases_valid_and_falls_back_on_unknown() {
         assert_eq!(normalize_workspace_icon(" Code "), "code");
         assert_eq!(normalize_workspace_icon("invalid"), DEFAULT_WORKSPACE_ICON);
+    }
+
+    #[test]
+    fn badges_follow_the_switches_of_a_service() {
+        let badge = |direct, indirect| BadgeCounts { direct, indirect };
+        let options = |show_unread_count, show_activity_dot| ServiceOptions {
+            show_unread_count,
+            show_activity_dot,
+            ..ServiceOptions::default()
+        };
+        for (shown, unread, activity) in [
+            (options(true, true), badge(3, false), badge(0, true)),
+            (options(true, false), badge(3, false), badge(0, false)),
+            (options(false, true), badge(0, true), badge(0, true)),
+            (options(false, false), badge(0, false), badge(0, false)),
+        ] {
+            assert_eq!(shown.visible_badge(badge(3, false)), unread);
+            assert_eq!(shown.visible_badge(badge(0, true)), activity);
+            assert_eq!(shown.visible_badge(badge(0, false)), badge(0, false));
+        }
+        let disabled = ServiceOptions { enabled: false, ..options(true, true) };
+        assert_eq!(disabled.visible_badge(badge(3, true)), badge(0, false));
+    }
+
+    #[test]
+    fn zoom_moves_in_steps_within_its_limits() {
+        let at = |zoom_percent| ServiceOptions { zoom_percent, ..ServiceOptions::default() };
+        assert_eq!(at(100).zoomed(ZoomStep::In), 110);
+        assert_eq!(at(100).zoomed(ZoomStep::Out), 90);
+        assert_eq!(at(250).zoomed(ZoomStep::Reset), 100);
+        assert_eq!(at(295).zoomed(ZoomStep::In), ZOOM_MAX_PERCENT);
+        assert_eq!(at(ZOOM_MIN_PERCENT).zoomed(ZoomStep::Out), ZOOM_MIN_PERCENT);
+    }
+
+    #[test]
+    fn only_page_options_need_a_reload() {
+        let before = ServiceOptions::default();
+        let quiet = ServiceOptions { notifications: false, zoom_percent: 50, ..before.clone() };
+        assert!(!quiet.needs_reload(&before));
+        let styled = ServiceOptions { custom_css: "a{}".to_string(), ..before.clone() };
+        assert!(styled.needs_reload(&before) && before.needs_reload(&styled));
     }
 
     fn geometry(width: i32, height: i32, maximized: bool) -> WindowGeometry {

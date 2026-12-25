@@ -25,6 +25,7 @@ pub enum Icon {
     Edit,
     Layers,
     ChevronDown,
+    Power,
     VolumeOff,
     Home,
     Briefcase,
@@ -188,6 +189,12 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.move_to(ax - 3.6, ay - 0.5);
             cr.line_to(ax, ay);
             cr.line_to(ax + 0.5, ay - 3.8);
+        }
+        Icon::Power => {
+            cr.arc(12.0, 12.5, 7.5, -0.28 * PI, 1.28 * PI);
+            cr.new_sub_path();
+            cr.move_to(12.0, 3.5);
+            cr.line_to(12.0, 11.5);
         }
         Icon::Edit => {
             cr.move_to(16.5, 4.5);

@@ -164,6 +164,11 @@ window {
   min-height: 18px;
 }
 
+.service-tile.is-disabled {
+  opacity: 0.35;
+  border-style: dotted;
+}
+
 .tile-monogram {
   color: #ffffff;
   font-size: 12px;
@@ -537,6 +542,20 @@ entry {
 entry:focus {
   border-color: #0066e6;
   box-shadow: 0 0 0 2px rgba(0, 102, 230, 0.24);
+}
+
+.code-field {
+  background-color: #ffffff;
+  border: 1px solid #8e9db2;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.code-field textview,
+.code-field text {
+  background-color: transparent;
+  color: #111827;
+  caret-color: #111827;
 }
 
 .preset-btn {
@@ -989,6 +1008,17 @@ dialog.theme-dark entry {
 dialog.theme-dark entry:focus {
   border-color: #3b82f6;
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.30);
+}
+
+dialog.theme-dark .code-field {
+  background-color: #0f131a;
+  border-color: #39455c;
+}
+
+dialog.theme-dark .code-field textview,
+dialog.theme-dark .code-field text {
+  color: #f1f5f9;
+  caret-color: #f1f5f9;
 }
 
 dialog.theme-dark .preset-btn {

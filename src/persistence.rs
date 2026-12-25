@@ -11,6 +11,7 @@ use crate::domain::types::AppState;
 
 const STATE_FILE: &str = "state.json";
 const DELETED_DIR: &str = "deleted";
+const ICON_FILE: &str = "icon.png";
 
 #[derive(Debug, Clone)]
 pub struct SessionPaths {
@@ -75,6 +76,35 @@ impl StateStore {
         }
         fs::set_permissions(&paths.data_dir, fs::Permissions::from_mode(0o700))?;
         Ok(paths)
+    }
+
+    /// The icon the user chose for a service. It lives in the session folder, so it is deleted with it.
+    pub fn read_icon(&self, service_id: &str) -> io::Result<Vec<u8>> {
+        fs::read(self.icon_path(service_id)?)
+    }
+
+    pub fn save_icon(&self, service_id: &str, png: &[u8]) -> io::Result<()> {
+        let path = self.icon_path(service_id)?;
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let tmp = unique_temp_path(&path);
+        fs::write(&tmp, png)?;
+        fs::rename(&tmp, &path)
+    }
+
+    pub fn remove_icon(&self, service_id: &str) -> io::Result<()> {
+        match fs::remove_file(self.icon_path(service_id)?) {
+            Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
+    }
+
+    fn icon_path(&self, service_id: &str) -> io::Result<PathBuf> {
+        if !names_one_folder(service_id) {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "unusual service id"));
+        }
+        Ok(self.base_dir.join("sessions").join(service_id).join(ICON_FILE))
     }
 
     /// Makes the next start delete the data of a service, if the state file no longer names it.
@@ -231,6 +261,30 @@ mod tests {
             .unwrap();
         store.save(&state).unwrap();
         assert_eq!(store.load(), state);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_icon_is_replaced_removed_and_deleted_with_its_service() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.remove_icon("svc").unwrap();
+        for png in [b"one", b"two"] {
+            store.save_icon("svc", png).unwrap();
+            assert_eq!(store.read_icon("svc").unwrap(), png);
+        }
+        assert_eq!(dir_entries(&dir.join("sessions/svc")), [dir.join("sessions/svc/icon.png")]);
+        store.remove_icon("svc").unwrap();
+        assert!(store.read_icon("svc").is_err());
+
+        store.save_icon("svc", b"one").unwrap();
+        store.remove_session("svc").unwrap();
+        assert!(!dir.join("sessions/svc").exists());
+
+        for id in ["", ".", "..", "../svc", "a/b", "/svc"] {
+            assert!(store.save_icon(id, b"one").is_err(), "{id}");
+            assert!(store.read_icon(id).is_err() && store.remove_icon(id).is_err(), "{id}");
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -117,6 +117,28 @@ impl AppController {
             return;
         };
 
+        if !active.options.enabled {
+            let enable_btn = icon_button(Icon::Power, 14, Some("Enable"), None);
+            enable_btn.style_context().add_class("btn-primary");
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let svc_id = active.id.clone();
+                enable_btn.connect_clicked(move |_| {
+                    ctrl.borrow_mut().toggle_service_enabled(&svc_id);
+                });
+            }
+            let card = build_stage_card(
+                Icon::Power,
+                "Disabled",
+                &format!("{} is turned off", active.name),
+                "It is not loaded and shows nothing new. Its data and logins are kept.",
+                vec![enable_btn],
+            );
+            self.stage_box.pack_start(&card, true, true, 0);
+            self.stage_box.show_all();
+            return;
+        }
+
         if self.state.is_popped_out(&active.id) {
             let focus_btn = icon_button(Icon::PopOut, 14, Some("Focus window"), None);
             focus_btn.style_context().add_class("btn-primary");

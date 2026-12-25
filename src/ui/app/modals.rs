@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -11,7 +12,7 @@ use crate::platform::autostart;
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
     open_confirm_dialog, open_divider_dialog, open_service_dialog, open_workspace_dialog,
-    ServiceDialogAction, WorkspaceDialogAction,
+    EditedService, ServiceDialogAction, WorkspaceDialogAction,
 };
 use crate::ui::settings::{open_settings_dialog, SettingChange};
 
@@ -34,12 +35,13 @@ impl AppController {
         anchor: &gtk::Widget,
     ) {
         let menu = gtk::Menu::new();
-        let (is_popped, is_hibernated, is_muted, other_workspaces) = {
+        let (is_popped, is_hibernated, is_muted, enabled, other_workspaces) = {
             let c = ctrl.borrow();
             (
                 c.state.is_popped_out(&service.id),
                 c.state.is_hibernated(&service.id),
                 service.muted,
+                service.options.enabled,
                 c.state.other_workspaces(&service.workspace_id),
             )
         };
@@ -50,7 +52,7 @@ impl AppController {
             menu.append(&item);
         };
 
-        {
+        if enabled {
             let ctrl = Rc::clone(ctrl);
             let svc = service.clone();
             add_item(
@@ -60,15 +62,14 @@ impl AppController {
                     if c.state.is_popped_out(&svc.id) {
                         c.pool.bring_back(&svc.id);
                         c.state.bring_back_service(&svc.id);
-                    } else {
-                        let _ = c.state.popout_service(&svc.id);
+                    } else if c.state.popout_service(&svc.id).is_ok() {
                         c.pool.popout(&svc);
                     }
                     c.save_and_render();
                 }),
             );
         }
-        {
+        if enabled {
             let ctrl = Rc::clone(ctrl);
             let svc_id = service.id.clone();
             add_item(
@@ -99,12 +100,20 @@ impl AppController {
                 }),
             );
         }
-        {
+        if enabled {
             let ctrl = Rc::clone(ctrl);
             let svc_id = service.id.clone();
             add_item(
                 "Reload",
                 Box::new(move || ctrl.borrow().pool.reload(&svc_id)),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                if enabled { "Disable" } else { "Enable" },
+                Box::new(move || ctrl.borrow_mut().toggle_service_enabled(&svc_id)),
             );
         }
         menu.append(&gtk::SeparatorMenuItem::new());
@@ -288,12 +297,13 @@ impl AppController {
     }
 
     pub(super) fn open_edit_service_modal(ctrl: &Rc<RefCell<Self>>, service: ServiceItem) {
-        let (window, workspaces, active_ws_id) = {
+        let (window, workspaces, active_ws_id, custom_icon) = {
             let c = ctrl.borrow();
             (
                 c.window.clone(),
                 c.state.workspaces.clone(),
                 c.state.active_workspace_id.clone(),
+                c.pool.custom_icon(&service.id),
             )
         };
         let svc_id = service.id.clone();
@@ -301,7 +311,10 @@ impl AppController {
         let ctrl = Rc::clone(ctrl);
         open_service_dialog(
             &window,
-            Some(&service),
+            Some(EditedService {
+                service: &service,
+                custom_icon,
+            }),
             None,
             None,
             &workspaces,
@@ -310,7 +323,7 @@ impl AppController {
                 match action {
                     ServiceDialogAction::Save(form) => {
                         let mut c = ctrl.borrow_mut();
-                        if let Ok(prev_url) = c.state.update_service(
+                        if let Ok(previous) = c.state.update_service(
                             &svc_id,
                             ServiceUpdate {
                                 name: &form.name,
@@ -319,12 +332,22 @@ impl AppController {
                                 color: &form.color,
                                 initials: &form.initials,
                                 muted: form.muted,
+                                options: form.options,
                             },
                         ) {
+                            if let Err(err) = c.pool.change_icon(&svc_id, form.icon) {
+                                let _ = writeln!(
+                                    std::io::stderr(),
+                                    "Could not save the icon of a service: {err}"
+                                );
+                            }
+                            if !c.state.is_enabled(&svc_id) {
+                                c.pool.hibernate(&svc_id);
+                            }
                             if let Some(updated) =
                                 c.state.services.iter().find(|s| s.id == svc_id).cloned()
                             {
-                                c.pool.update_title_and_url(&updated, &prev_url);
+                                c.pool.apply_edit(&updated, &previous);
                             }
                             c.save_and_render();
                         }
@@ -403,6 +426,12 @@ impl AppController {
                 SettingChange::CompactTiles(value) => {
                     let mut c = ctrl.borrow_mut();
                     c.save_setting(value, |s| &mut s.compact_tiles).map(|()| c.relayout())
+                }
+                SettingChange::KeepAllWorkspacesLoaded(value) => {
+                    let mut c = ctrl.borrow_mut();
+                    c.save_setting(value, |s| &mut s.keep_all_workspaces_loaded)?;
+                    c.load_in_background();
+                    Ok(())
                 }
             },
         );
