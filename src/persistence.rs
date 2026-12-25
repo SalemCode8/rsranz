@@ -536,7 +536,7 @@ mod tests {
         let dir = temp_dir();
         let mut state = AppState::initial();
         let mut ids = Vec::new();
-        for name in ["Mail", "Chat", "Docs"] {
+        for name in ["Mail", "Chat", "Docs", "Board"] {
             let id = state
                 .create_service(name, "example.com/a", None, "", "", true, || name.to_string())
                 .unwrap();
@@ -544,6 +544,7 @@ mod tests {
         }
         state.enable_split(&ids[0], &ids[1], Some(0.1 + 0.2)).unwrap();
         state.hibernate_service(&ids[2]).unwrap();
+        state.popout_service(&ids[3]).unwrap();
         StateStore::with_base_dir(&dir).save(&state).unwrap();
         for _ in 0..3 {
             let store = StateStore::with_base_dir(&dir);

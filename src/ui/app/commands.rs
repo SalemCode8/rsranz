@@ -105,8 +105,10 @@ impl AppController {
         show_window(&window);
         let mut c = ctrl.borrow_mut();
         c.state.activate_service(id).map_err(|err| err.to_string())?;
-        // Takes the service out of the mini window, if it is there for a call.
-        c.follow_call();
+        if c.state.is_in_mini_window(id) {
+            // Takes it out if it is there for a call.
+            c.follow_call();
+        }
         let is_in_split = c.state.split_involves(id) && !c.is_covered_by_another(id);
         if !is_in_split && !c.state.is_popped_out(id) {
             c.state.disable_split();

@@ -433,6 +433,14 @@ impl WebViewPool {
     }
 
     pub fn detach_widget(widget: &gtk::Widget) {
+        // GTK leaves the focus on a page that got it before its window was shown, as in the mini
+        // window. Closing that window would then never end.
+        if let Some(window) = widget.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok()) {
+            let is_in_page = |focus: gtk::Widget| focus == *widget || focus.is_ancestor(widget);
+            if window.focused_widget().is_some_and(is_in_page) {
+                window.set_focus(None::<&gtk::Widget>);
+            }
+        }
         if let Some(parent) = widget.parent() {
             if let Ok(container) = parent.downcast::<gtk::Container>() {
                 container.remove(widget);

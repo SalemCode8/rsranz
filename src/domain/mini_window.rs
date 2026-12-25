@@ -35,12 +35,17 @@ impl AppState {
         if self.active_tab_id.is_some() {
             return Vec::new();
         }
-        let shown = if self.split.enabled {
+        let shown = if self.is_split_shown() {
             [&self.split.primary_id, &self.split.secondary_id]
         } else {
             [&self.active_service_id, &None]
         };
         shown.into_iter().flatten().filter(|id| self.has_page_in_main_window(id)).cloned().collect()
+    }
+
+    /// Whether the split view is what a service shows. A disabled one shows a card instead.
+    pub fn is_split_shown(&self) -> bool {
+        self.split.enabled && self.active_service().is_none_or(|service| service.options.enabled)
     }
 
     fn has_page_in_main_window(&self, service_id: &str) -> bool {
@@ -56,12 +61,13 @@ impl AppState {
         in_call: impl Fn(&str) -> bool,
     ) -> Vec<MiniMove> {
         let mut moves = Vec::new();
-        let is_back = |mini: &mut MiniWindow| {
-            mini.follows_call
-                && self.active_tab_id.is_none()
-                && self.active_service_id.as_ref() == Some(&mini.service_id)
+        let is_shown = |id: &String| {
+            self.active_service_id.as_ref() == Some(id)
+                || self.is_split_shown() && self.split_involves(id)
         };
-        if let Some(mini) = self.mini_window.take_if(is_back) {
+        let is_back = self.active_tab_id.is_none()
+            && self.mini_window.as_ref().is_some_and(|mini| is_shown(&mini.service_id));
+        if let Some(mini) = self.mini_window.take_if(|mini| mini.follows_call && is_back) {
             moves.push(MiniMove::Return(mini.service_id));
         }
         if !self.settings.auto_mini_window || self.mini_window.is_some() {
@@ -202,6 +208,27 @@ mod tests {
         assert_eq!(change(&mut state, &["a"], show), [open("a")]);
         assert_eq!(change(&mut state, &["a"], |_| {}), []);
         assert_eq!(change(&mut state, &["a"], |s| s.active_tab_id = None), [back("a")]);
+    }
+
+    #[test]
+    fn a_call_returns_to_its_split_view_when_the_other_half_is_opened() {
+        let mut state = state();
+        state.enable_split("a", "b", None).unwrap();
+        let show = |s: &mut AppState| s.active_tab_id = Some("tab".to_string());
+        assert_eq!(change(&mut state, &["a"], show), [open("a")]);
+        assert_eq!(change(&mut state, &["a"], |s| s.activate_service("b").unwrap()), [back("a")]);
+        assert_eq!(state.on_stage(), ids(&["a", "b"]));
+    }
+
+    #[test]
+    fn a_disabled_service_covers_the_split_view() {
+        let mut state = state();
+        state.set_service_enabled("c", false).unwrap();
+        state.enable_split("a", "b", None).unwrap();
+        let mut go = |id: &str| change(&mut state, &["a"], |s| s.activate_service(id).unwrap());
+        assert_eq!(go("c"), [open("a")]);
+        assert_eq!(go("c"), []);
+        assert_eq!(go("b"), [back("a")]);
     }
 
     #[test]

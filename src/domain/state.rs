@@ -919,15 +919,9 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
     });
 
     let has_page = |id: &str| services.iter().any(|s| s.id == id && s.options.enabled);
-    let mut popped_out_ids = Vec::new();
-    for id in raw.popped_out_ids {
-        if has_page(&id) {
-            push_unique(&mut popped_out_ids, &id);
-        }
-    }
     let mut hibernated_ids = Vec::new();
     for id in raw.hibernated_ids {
-        if has_page(&id) && !popped_out_ids.iter().any(|p| p == &id) {
+        if has_page(&id) {
             push_unique(&mut hibernated_ids, &id);
         }
     }
@@ -942,7 +936,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
             ratio: clamp_split_ratio(raw.split.ratio),
             ..raw.split
         },
-        popped_out_ids,
+        popped_out_ids: Vec::new(),
         mini_window: None,
         hibernated_ids,
         theme: raw.theme,
@@ -1143,6 +1137,13 @@ mod tests {
         state.set_service_enabled(&chat, false).unwrap();
         state.set_service_enabled(&mail, false).unwrap();
         assert!(state.popped_out_ids.is_empty() && state.hibernated_ids.is_empty());
+    }
+
+    #[test]
+    fn a_service_in_its_own_window_is_back_after_a_restart() {
+        let (mut state, _, chat) = two_services(&mut seq_id());
+        state.popout_service(&chat).unwrap();
+        assert!(!sanitize_loaded_state(state).unwrap().is_popped_out(&chat));
     }
 
     #[test]

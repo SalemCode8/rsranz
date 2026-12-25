@@ -408,9 +408,10 @@ pub struct AppState {
     pub active_service_id: Option<String>,
     #[serde(default)]
     pub split: SplitState,
-    #[serde(default)]
+    /// Not saved, because the windows do not outlive the app.
+    #[serde(skip)]
     pub popped_out_ids: Vec<String>,
-    /// Not saved, because the window does not outlive the app.
+    /// Not saved, for the same reason.
     #[serde(skip)]
     pub mini_window: Option<MiniWindow>,
     #[serde(default)]
