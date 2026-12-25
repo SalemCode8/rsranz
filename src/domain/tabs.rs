@@ -205,6 +205,11 @@ impl PageStatus {
         }
     }
 
+    /// Whether the view has not shown anything yet, as when its first address became a download.
+    pub fn is_unused(&self) -> bool {
+        self.shown.is_empty() && self.problem.is_none()
+    }
+
     pub fn problem(&self) -> Option<&PageProblem> {
         self.problem.as_ref()
     }
@@ -521,6 +526,20 @@ mod tests {
         assert_eq!(page.address(), "about:blank");
         page.committed("https://bank.test/");
         assert_eq!(page.address(), "https://bank.test/");
+    }
+
+    #[test]
+    fn a_view_is_unused_until_it_shows_a_page_or_a_problem() {
+        let mut status = PageStatus::new("https://a.example/file.zip");
+        status.started();
+        status.settled("https://a.example/file.zip");
+        assert!(status.is_unused());
+        let mut failed = status.clone();
+        failed.failed("https://a.example/file.zip", "No answer");
+        assert!(!failed.is_unused());
+        status.committed("https://a.example/");
+        status.started();
+        assert!(!status.is_unused());
     }
 
     #[test]

@@ -221,7 +221,13 @@ fn follow(
         speed: Speed::default(),
         _context: context.clone(),
     };
-    later(ctrl, move |c| c.download_started(entry, transfer));
+    let view = download.web_view();
+    later(ctrl, move |c| {
+        c.download_started(entry, transfer);
+        if let Some(view) = view {
+            c.pool.close_unused_page(&view);
+        }
+    });
 
     let target: Rc<RefCell<Option<(PathBuf, String)>>> = Rc::default();
     let failure: Rc<RefCell<Option<String>>> = Rc::default();

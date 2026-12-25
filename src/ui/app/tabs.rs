@@ -400,7 +400,14 @@ impl AppController {
                 }
             }
             PageEvent::Ready => Self::show_script_window(ctrl, id),
-            PageEvent::Closed => Self::close_peek(ctrl, id),
+            PageEvent::Closed => {
+                let is_tab = ctrl.borrow().state.tabs.iter().any(|tab| tab.id == id);
+                if is_tab {
+                    Self::close_tab(ctrl, id);
+                } else {
+                    Self::close_peek(ctrl, id);
+                }
+            }
         }
     }
 

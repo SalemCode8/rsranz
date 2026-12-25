@@ -20,7 +20,7 @@ pub enum PageEvent {
     LeftSite(String),
     /// The window that a script opened can be shown.
     Ready,
-    /// A script closed the window that it had opened.
+    /// A script closed the window that it had opened, or the view was only used for a download.
     Closed,
 }
 
@@ -198,6 +198,14 @@ impl WebViewPool {
 
     pub fn page_view(&self, id: &str) -> Option<&WebView> {
         self.pages.get(id).map(|page| &page.view)
+    }
+
+    /// Closes the page of `view` if its first address became a download.
+    pub fn close_unused_page(&self, view: &WebView) {
+        let unused = |page: &Page| page.view == *view && page.status.borrow().is_unused();
+        if let Some((id, _)) = self.pages.iter().find(|(_, page)| unused(page)) {
+            (self.callbacks.on_page_event)(id, PageEvent::Closed);
+        }
     }
 
     pub fn page_status(&self, id: &str) -> Option<PageStatus> {
