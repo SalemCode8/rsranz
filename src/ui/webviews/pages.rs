@@ -11,7 +11,7 @@ use webkit2gtk::{
 use super::{ViewId, WebViewPool};
 use crate::domain::tabs::{page_label, same_site, PageStatus};
 use crate::domain::types::{is_safe_external_url, ServiceItem, ServiceOptions, ZoomStep};
-use crate::platform::webkit_features::is_page_response;
+use crate::platform::webkit_features::is_main_document;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
@@ -27,6 +27,7 @@ pub enum PageEvent {
 /// A view outside the services: a browser tab or a preview.
 pub(super) struct Page {
     view: WebView,
+    frame: gtk::Overlay,
     service_id: Option<String>,
     status: Rc<RefCell<PageStatus>>,
 }
@@ -47,17 +48,23 @@ fn is_no_problem(error: &glib::Error) -> bool {
 
 impl WebViewPool {
     /// Loads a page. With a `service` it uses the logins of that service and stays on its site.
-    pub fn ensure_page(&mut self, id: &str, service: Option<&ServiceItem>, url: &str) -> WebView {
+    /// Returns the frame that shows it.
+    pub fn ensure_page(
+        &mut self,
+        id: &str,
+        service: Option<&ServiceItem>,
+        url: &str,
+    ) -> gtk::Overlay {
         if let Some(page) = self.pages.get(id) {
-            return page.view.clone();
+            return page.frame.clone();
         }
-        let view = self.create_view(&ViewId::Page(id.to_string()), service, None);
-        self.add_page(id, service, &view, PageStatus::new(url));
+        let (view, frame) = self.create_view(&ViewId::Page(id.to_string()), service, None);
+        self.add_page(id, service, &view, &frame, PageStatus::new(url));
         if let Some(service) = service {
             self.keep_on_site(id, service, &view);
         }
         view.load_uri(url);
-        view
+        frame
     }
 
     /// Makes the window that a script of `opener` asked for. WebKit loads its page. A sign-in has
@@ -68,8 +75,8 @@ impl WebViewPool {
         service: Option<&ServiceItem>,
         opener: &WebView,
     ) -> WebView {
-        let view = self.create_view(&ViewId::Page(id.to_string()), service, Some(opener));
-        self.add_page(id, service, &view, PageStatus::new(""));
+        let (view, frame) = self.create_view(&ViewId::Page(id.to_string()), service, Some(opener));
+        self.add_page(id, service, &view, &frame, PageStatus::new(""));
         let on_event = |event: PageEvent| {
             let id = id.to_string();
             let on_page_event = Rc::clone(&self.callbacks.on_page_event);
@@ -85,6 +92,7 @@ impl WebViewPool {
         id: &str,
         service: Option<&ServiceItem>,
         view: &WebView,
+        frame: &gtk::Overlay,
         status: PageStatus,
     ) {
         let status = Rc::new(RefCell::new(status));
@@ -149,7 +157,8 @@ impl WebViewPool {
         view.connect_title_notify(move |_| changed());
         view.show();
         let service_id = service.map(|service| service.id.clone());
-        self.pages.insert(id.to_string(), Page { view: view.clone(), service_id, status });
+        let page = Page { view: view.clone(), frame: frame.clone(), service_id, status };
+        self.pages.insert(id.to_string(), page);
     }
 
     /// Stops the page before it shows another site with the logins of the service.
@@ -177,7 +186,7 @@ impl WebViewPool {
         view.connect_decide_policy(move |_, decision, _| {
             // The view still has the address of the page before.
             let response = decision.downcast_ref::<ResponsePolicyDecision>();
-            let answer = response.filter(|response| is_page_response(response));
+            let answer = response.filter(|response| is_main_document(response));
             let url = answer.and_then(|answer| answer.response()?.uri());
             let leaving = url.is_some_and(|url| leave(&url));
             if leaving {
@@ -280,7 +289,7 @@ impl WebViewPool {
 
     pub fn unload_page(&mut self, id: &str) {
         if let Some(page) = self.pages.remove(id) {
-            Self::detach_widget(page.view.upcast_ref());
+            Self::detach_widget(page.frame.upcast_ref());
         }
     }
 

@@ -35,10 +35,12 @@ impl AppController {
         anchor: &gtk::Widget,
     ) {
         let menu = gtk::Menu::new();
-        let (is_popped, is_hibernated, is_muted, enabled, other_workspaces) = {
+        let (is_popped, is_mini, activity, is_hibernated, is_muted, enabled, other_workspaces) = {
             let c = ctrl.borrow();
             (
                 c.state.is_popped_out(&service.id),
+                c.state.is_in_mini_window(&service.id),
+                c.activity(&service.id),
                 c.state.is_hibernated(&service.id),
                 service.muted,
                 service.options.enabled,
@@ -67,6 +69,22 @@ impl AppController {
                     }
                     c.save_and_render();
                 }),
+            );
+        }
+        if enabled && !is_mini {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Open in mini window",
+                Box::new(move || ctrl.borrow_mut().toggle_mini_window(&svc_id)),
+            );
+        }
+        if activity.is_capturing() {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                &format!("Stop {}", activity.captured()),
+                Box::new(move || ctrl.borrow().stop_capture(&svc_id)),
             );
         }
         if enabled {
@@ -428,6 +446,9 @@ impl AppController {
                 SettingChange::CompactTiles(value) => {
                     let mut c = ctrl.borrow_mut();
                     c.save_setting(value, |s| &mut s.compact_tiles).map(|()| c.relayout())
+                }
+                SettingChange::AutoMiniWindow(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.auto_mini_window)
                 }
                 SettingChange::KeepAllWorkspacesLoaded(value) => {
                     let mut c = ctrl.borrow_mut();

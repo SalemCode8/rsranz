@@ -205,7 +205,7 @@ impl AppController {
     }
 
     /// Shows the service in the window it lives in. Does nothing when it was deleted.
-    fn open_service(ctrl: &Rc<RefCell<Self>>, service_id: &str) {
+    pub(super) fn open_service(ctrl: &Rc<RefCell<Self>>, service_id: &str) {
         let (window, popout) = {
             let mut c = ctrl.borrow_mut();
             if c.state.activate_service(service_id).is_err() {

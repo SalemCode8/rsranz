@@ -33,12 +33,14 @@ pub use pages::PageEvent;
 /// Marks the boxes in which a find bar can sit above the page.
 pub const FIND_HOST_CLASS: &str = "find-host";
 
+const MINI_WINDOW_SIZE: (i32, i32) = (400, 280);
+
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
 
 type ContextHook = dyn Fn(&str, &WebContext);
-type ViewHook = dyn Fn(Option<&ServiceItem>, &WebView);
+type ViewHook = dyn Fn(&ViewId, Option<&ServiceItem>, &WebView) -> gtk::Overlay;
 type LinkHook = dyn Fn(&ViewId, &str, bool);
 type WindowHook = dyn Fn(&ViewId, &WebView) -> Option<WebView>;
 type PageHook = dyn Fn(&str, PageEvent);
@@ -50,6 +52,14 @@ pub enum ViewId {
     Page(String),
 }
 
+impl ViewId {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Service(id) | Self::Page(id) => id,
+        }
+    }
+}
+
 pub struct WebViewCallbacks {
     pub on_runtime_changed: Rc<dyn Fn()>,
     pub on_favicon_changed: Rc<dyn Fn()>,
@@ -58,7 +68,7 @@ pub struct WebViewCallbacks {
     /// Runs for every web context, with the id of its service or of the session of the tabs.
     pub on_context_created: Rc<ContextHook>,
     /// Runs for every view of the app, before its first page load. The service is the one whose
-    /// logins the view uses, if any.
+    /// logins the view uses, if any. Returns the frame that shows the view.
     pub on_view_created: Rc<ViewHook>,
     /// A link wants a new window. The flag is whether a click or key press asked for it, which
     /// counts once.
@@ -75,11 +85,13 @@ pub struct WebViewPool {
     pages: HashMap<String, pages::Page>,
     /// Views with the same logins must share a context, and with a download that still runs.
     contexts: HashMap<String, glib::WeakRef<WebContext>>,
+    /// What the windows show: each view stays in its frame.
+    frames: HashMap<String, gtk::Overlay>,
     popouts: HashMap<String, gtk::Window>,
     favicons: HashMap<String, cairo::Surface>,
     custom_icons: HashMap<String, cairo::Surface>,
     runtime: Rc<RefCell<HashMap<String, ServiceRuntime>>>,
-    detaching_popouts: Rc<RefCell<HashMap<String, bool>>>,
+    mini_window_size: Rc<Cell<(i32, i32)>>,
     quiet: bool,
 }
 
@@ -91,11 +103,12 @@ impl WebViewPool {
             views: HashMap::new(),
             pages: HashMap::new(),
             contexts: HashMap::new(),
+            frames: HashMap::new(),
             popouts: HashMap::new(),
             favicons: HashMap::new(),
             custom_icons: HashMap::new(),
             runtime: Rc::new(RefCell::new(HashMap::new())),
-            detaching_popouts: Rc::new(RefCell::new(HashMap::new())),
+            mini_window_size: Rc::new(Cell::new(MINI_WINDOW_SIZE)),
             quiet: false,
         }
     }
@@ -193,7 +206,7 @@ impl WebViewPool {
         id: &ViewId,
         service: Option<&ServiceItem>,
         opener: Option<&WebView>,
-    ) -> WebView {
+    ) -> (WebView, gtk::Overlay) {
         let builder = WebView::builder().settings(&settings_without_worker_notifications());
         let view = match opener {
             Some(opener) => builder.related_view(opener),
@@ -291,17 +304,20 @@ impl WebViewPool {
             });
         }
 
-        (self.callbacks.on_view_created)(service, &view);
-        view
+        let frame = (self.callbacks.on_view_created)(id, service, &view);
+        (view, frame)
     }
 
-    pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
-        if let Some(existing) = self.views.get(&service.id) {
+    pub fn ensure_view(&mut self, service: &ServiceItem) -> gtk::Overlay {
+        if let (Some(existing), Some(frame)) =
+            (self.views.get(&service.id), self.frames.get(&service.id))
+        {
             self.apply_mute(existing, service.muted);
-            return existing.clone();
+            return frame.clone();
         }
 
-        let view = self.create_view(&ViewId::Service(service.id.clone()), Some(service), None);
+        let (view, frame) =
+            self.create_view(&ViewId::Service(service.id.clone()), Some(service), None);
 
         // Seed runtime entry.
         self.runtime.borrow_mut().insert(
@@ -374,8 +390,9 @@ impl WebViewPool {
 
         view.load_uri(&service.url);
         view.show();
-        self.views.insert(service.id.clone(), view.clone());
-        view
+        self.views.insert(service.id.clone(), view);
+        self.frames.insert(service.id.clone(), frame.clone());
+        frame
     }
 
     pub fn refresh_favicons(&mut self) -> bool {
@@ -402,51 +419,84 @@ impl WebViewPool {
             win.present();
             return;
         }
-        let view = self.ensure_view(service);
-        Self::detach_widget(view.upcast_ref::<gtk::Widget>());
-
         let win = gtk::Window::new(gtk::WindowType::Toplevel);
-        win.set_title(&popout_title(service));
         win.set_default_size(1100, 760);
         win.set_size_request(520, 400);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         content.style_context().add_class(FIND_HOST_CLASS);
-        content.pack_start(&view, true, true, 0);
         win.add(&content);
+        self.move_to_window(service, &win, &content);
+        win.show_all();
+    }
 
-        // Capture shortcuts inside pop-out windows too.
+    /// Returns the window before it is shown. `strip` goes above the page.
+    pub fn open_mini_window(&mut self, service: &ServiceItem, strip: &gtk::Box) -> gtk::Window {
+        self.bring_back(&service.id);
+        let win = gtk::Window::new(gtk::WindowType::Toplevel);
+        let (width, height) = self.mini_window_size.get();
+        win.set_default_size(width, height);
+        win.set_size_request(320, 260);
+        win.set_keep_above(true);
+        // Tiling window managers let it float, too.
+        win.set_type_hint(gdk::WindowTypeHint::Utility);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        body.style_context().add_class(FIND_HOST_CLASS);
+        body.pack_start(strip, false, false, 0);
+        win.add(&body);
+        let size = Rc::clone(&self.mini_window_size);
+        win.connect_configure_event(move |win, _| {
+            size.set(win.size());
+            false
+        });
+        self.move_to_window(service, &win, &body);
+        win
+    }
+
+    fn move_to_window(
+        &mut self,
+        service: &ServiceItem,
+        win: &gtk::Window,
+        holder: &impl IsA<gtk::Container>,
+    ) {
+        let frame = self.ensure_view(service);
+        Self::detach_widget(frame.upcast_ref::<gtk::Widget>());
+        holder.add(&frame);
+        win.set_title(&popout_title(service));
         let svc_id = service.id.clone();
-        let detaching = Rc::clone(&self.detaching_popouts);
         let on_popout_closed = Rc::clone(&self.callbacks.on_popout_closed);
-        let view_for_close = view.clone();
-        win.connect_delete_event(move |_, _event| {
-            let is_manual = detaching.borrow().get(&svc_id).copied().unwrap_or(false);
-            if !is_manual {
+        let frame = frame.downgrade();
+        win.connect_delete_event(move |win, _event| {
+            // Closing takes a moment, and `bring_back` has moved the page out by then.
+            let page = frame.upgrade().filter(|page| page.is_ancestor(win));
+            if let Some(page) = page {
                 // Detach live WebView BEFORE window teardown so session state stays alive.
-                Self::detach_widget(view_for_close.upcast_ref());
+                Self::detach_widget(page.upcast_ref::<gtk::Widget>());
                 on_popout_closed(svc_id.clone());
             }
             glib::Propagation::Proceed
         });
+        self.popouts.insert(service.id.clone(), win.clone());
+    }
 
-        win.show_all();
-        self.popouts.insert(service.id.clone(), win);
+    pub fn set_dark(&self, is_dark: bool) {
+        for win in self.popouts.values() {
+            let context = win.style_context();
+            if is_dark {
+                context.add_class("theme-dark");
+            } else {
+                context.remove_class("theme-dark");
+            }
+        }
     }
 
     pub fn bring_back(&mut self, service_id: &str) {
         let Some(win) = self.popouts.remove(service_id) else {
             return;
         };
-        self.detaching_popouts
-            .borrow_mut()
-            .insert(service_id.to_string(), true);
-        if let Some(view) = self.views.get(service_id) {
-            if view.is_ancestor(&win) {
-                Self::detach_widget(view.upcast_ref());
-            }
+        if let Some(frame) = self.frames.get(service_id).filter(|page| page.is_ancestor(&win)) {
+            Self::detach_widget(frame.upcast_ref::<gtk::Widget>());
         }
         win.close();
-        self.detaching_popouts.borrow_mut().remove(service_id);
     }
 
     pub fn clear_closed_popout(&mut self, service_id: &str) {
@@ -473,6 +523,9 @@ impl WebViewPool {
 
     pub fn hibernate(&mut self, service_id: &str) {
         self.bring_back(service_id);
+        if let Some(frame) = self.frames.remove(service_id) {
+            Self::detach_widget(frame.upcast_ref::<gtk::Widget>());
+        }
         if let Some(view) = self.views.remove(service_id) {
             Self::detach_widget(view.upcast_ref::<gtk::Widget>());
             drop(view);
@@ -586,6 +639,9 @@ impl WebViewPool {
         }
         for id in self.pages.keys().cloned().collect::<Vec<_>>() {
             self.unload_page(&id);
+        }
+        for (_id, frame) in self.frames.drain() {
+            Self::detach_widget(frame.upcast_ref::<gtk::Widget>());
         }
         for (_id, view) in self.views.drain() {
             Self::detach_widget(view.upcast_ref::<gtk::Widget>());

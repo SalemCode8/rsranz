@@ -34,10 +34,10 @@ impl AppController {
                 show_window(&window);
                 let mut c = ctrl.borrow_mut();
                 c.state.activate_service(&id).map_err(|err| err.to_string())?;
+                c.save_and_render();
                 if c.state.is_popped_out(&id) {
                     c.pool.focus_popout(&id);
                 }
-                c.save_and_render();
             }
             LinkRequest::Add { url, name } => {
                 if open_dialog().is_some() {
@@ -125,10 +125,10 @@ impl AppController {
             MagicBarAction::ActivateService(svc_id) => {
                 let mut c = ctrl.borrow_mut();
                 let _ = c.state.activate_service(&svc_id);
+                c.save_and_render();
                 if c.state.is_popped_out(&svc_id) {
                     c.pool.focus_popout(&svc_id);
                 }
-                c.save_and_render();
             }
             MagicBarAction::ActivateWorkspace(ws_id) => {
                 let mut c = ctrl.borrow_mut();
@@ -197,6 +197,9 @@ impl AppController {
                 c.pool.bring_back(&svc_id);
                 c.state.bring_back_service(&svc_id);
                 c.save_and_render();
+            }
+            MagicBarAction::ToggleMiniWindow(svc_id) => {
+                ctrl.borrow_mut().toggle_mini_window(&svc_id);
             }
             MagicBarAction::FocusPopout(svc_id) => ctrl.borrow().pool.focus_popout(&svc_id),
             MagicBarAction::HibernateService(svc_id) => {
@@ -324,10 +327,10 @@ impl AppController {
                     .map(|s| s.id.clone());
                 if let Some(svc_id) = target {
                     let _ = c.state.activate_service(&svc_id);
+                    c.save_and_render();
                     if c.state.is_popped_out(&svc_id) {
                         c.pool.focus_popout(&svc_id);
                     }
-                    c.save_and_render();
                 }
             }
         }

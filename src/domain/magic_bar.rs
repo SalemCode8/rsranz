@@ -40,6 +40,7 @@ pub enum MagicBarAction {
     PopoutService(String),
     BringBackService(String),
     FocusPopout(String),
+    ToggleMiniWindow(String),
     HibernateService(String),
     WakeService(String),
     HibernateInactive,
@@ -628,6 +629,27 @@ pub fn build_magic_bar_items(
             });
         }
 
+        if enabled && !state.is_in_mini_window(&active.id) {
+            action_items.push(MagicBarItem {
+                id: "act:mini-window".to_string(),
+                group: MagicBarGroup::Actions,
+                title: format!("Open {} in a mini window", active.name),
+                subtitle: "Keep a small live view on top".to_string(),
+                keywords: vec![
+                    "picture in picture".to_string(),
+                    "pip".to_string(),
+                    "always on top".to_string(),
+                    active.name.clone(),
+                ],
+                badge: None,
+                dot_color: None,
+                monogram: None,
+                shortcut: None,
+                status_tag: None,
+                action: MagicBarAction::ToggleMiniWindow(active.id.clone()),
+            });
+        }
+
         if is_hibernated {
             action_items.push(MagicBarItem {
                 id: "act:wake-service".to_string(),
@@ -1055,6 +1077,29 @@ mod tests {
         let toggle = build_magic_bar_items(&state, &runtime, &[], ">enable").items;
         assert_eq!(toggle[0].title, "Enable Chat");
         assert_eq!(toggle[0].action, MagicBarAction::ToggleEnabled(chat));
+    }
+
+    #[test]
+    fn the_mini_window_is_offered_while_the_service_is_not_in_it() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let mail = state
+            .create_service("Mail", "mail.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let found = |state: &AppState| {
+            let items = build_magic_bar_items(state, &HashMap::new(), &[], ">mini window").items;
+            items.into_iter().find(|i| i.action == MagicBarAction::ToggleMiniWindow(mail.clone()))
+        };
+        assert_eq!(found(&state).unwrap().title, "Open Mail in a mini window");
+        state.popout_service(&mail).unwrap();
+        assert!(found(&state).is_some());
+        state.open_mini_window(&mail).unwrap();
+        assert!(found(&state).is_none());
+        let bring_back = MagicBarAction::BringBackService(mail.clone());
+        let items = build_magic_bar_items(&state, &HashMap::new(), &[], ">bring back").items;
+        assert_eq!(items[0].action, bring_back);
+        state.set_service_enabled(&mail, false).unwrap();
+        assert!(found(&state).is_none());
     }
 
     #[test]

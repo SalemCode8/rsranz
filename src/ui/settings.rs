@@ -17,6 +17,7 @@ pub enum SettingChange {
     KeepAllWorkspacesLoaded(bool),
     LinkTarget(LinkTarget),
     SearchEngine(SearchEngine),
+    AutoMiniWindow(bool),
 }
 
 type OnChange = dyn Fn(SettingChange) -> Result<(), String>;
@@ -162,6 +163,19 @@ pub fn open_settings_dialog(
     loading_note.set_max_width_chars(50);
     loading_note.style_context().add_class("header-subtitle");
     general.pack_start(&loading_note, false, false, 0);
+    add_switch(
+        "Mini window for calls",
+        settings.auto_mini_window,
+        SettingChange::AutoMiniWindow,
+    );
+    let mini_note = gtk::Label::new(Some(
+        "Keeps a service that uses your camera, microphone or screen on top when you leave it.",
+    ));
+    mini_note.set_xalign(0.0);
+    mini_note.set_line_wrap(true);
+    mini_note.set_max_width_chars(50);
+    mini_note.style_context().add_class("header-subtitle");
+    general.pack_start(&mini_note, false, false, 0);
 
     let links = gtk::Box::new(gtk::Orientation::Vertical, 12);
     add_choice(

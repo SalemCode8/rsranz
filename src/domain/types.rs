@@ -182,6 +182,11 @@ impl ServiceOptions {
             // WebKit takes both as C strings.
             custom_css: self.custom_css.replace('\0', ""),
             custom_js: self.custom_js.replace('\0', ""),
+            permissions: self
+                .permissions
+                .into_iter()
+                .filter(SitePermission::is_valid)
+                .collect(),
             ..self
         }
     }
@@ -380,6 +385,14 @@ impl Default for AppSettings {
     }
 }
 
+/// The one small window that stays on top with the page of a service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiniWindow {
+    pub service_id: String,
+    /// Opened because the user left a call, and closed when they come back to it.
+    pub follows_call: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
     pub version: u32,
@@ -391,6 +404,9 @@ pub struct AppState {
     pub split: SplitState,
     #[serde(default)]
     pub popped_out_ids: Vec<String>,
+    /// Not saved, because the window does not outlive the app.
+    #[serde(skip)]
+    pub mini_window: Option<MiniWindow>,
     #[serde(default)]
     pub hibernated_ids: Vec<String>,
     #[serde(default)]

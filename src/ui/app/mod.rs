@@ -1,10 +1,13 @@
+mod activity;
 mod commands;
 mod downloads;
 mod find;
 mod header;
+mod mini_window;
 mod modals;
 mod notifications;
 mod peek;
+mod permissions;
 mod quiet;
 mod rail;
 mod rail_drag;
@@ -64,6 +67,9 @@ pub struct AppController {
     header_box: gtk::Box,
     tab_bar: tabs::TabBar,
     tabs_unsaved: bool,
+    header_actions: gtk::Box,
+    status_box: gtk::Box,
+    status_shown: Vec<activity::Status>,
     stage_box: gtk::Box,
     /// The stage with the previews over it.
     stage_layers: gtk::Overlay,
@@ -73,10 +79,12 @@ pub struct AppController {
     peeks: Vec<peek::Peek>,
     find: Option<find::FindBar>,
     pool: WebViewPool,
+    pages: activity::Pages,
     magic_bar_win: Option<gtk::Window>,
     self_ref: Option<Rc<RefCell<AppController>>>,
     tray: Option<Tray>,
     last_active_service: Option<String>,
+    last_on_stage: Vec<String>,
     // Size and state the window was last seen with; the size is the one it has unmaximized.
     seen_geometry: Option<WindowGeometry>,
     loading_in_background: bool,
@@ -220,6 +228,12 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_row.style_context().add_class("header-strip");
     header_row.pack_start(&header_box, true, true, 0);
+    let status_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status_box.set_no_show_all(true);
+    header_row.pack_start(&status_box, false, false, 0);
+    // The buttons keep their place when the status changes.
+    let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header_row.pack_start(&header_actions, false, false, 0);
     header_row.pack_start(&downloads.button, false, false, 0);
     main_col.pack_start(&header_row, false, false, 0);
     let tab_bar = tabs::TabBar::new(&main_col);
@@ -292,11 +306,15 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         },
         on_view_created: {
             let holder = Rc::clone(&weak_holder);
-            Rc::new(move |service, view| {
+            Rc::new(move |id, service, view| {
+                let ctrl = holder.borrow().clone().unwrap_or_default();
                 downloads::connect_view(view);
-                if let (Some(ctrl), Some(service)) = (holder.borrow().as_ref(), service) {
-                    notifications::connect_view(ctrl, service, view);
+                // Before the permissions, which refuse what they do not ask about.
+                if let Some(service) = service {
+                    notifications::connect_view(&ctrl, service, view);
                 }
+                let service_id = service.map(|service| service.id.as_str());
+                permissions::attach(&ctrl, view, id.name(), service_id)
             })
         },
         on_link: {
@@ -361,16 +379,21 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         header_box,
         tab_bar,
         tabs_unsaved: false,
+        header_actions,
+        status_box,
+        status_shown: Vec::new(),
         stage_box,
         stage_layers,
         shown_problem: None,
         peeks: Vec::new(),
         find: None,
         pool,
+        pages: Default::default(),
         magic_bar_win: None,
         self_ref: None,
         tray: None,
         last_active_service,
+        last_on_stage: Vec::new(),
         seen_geometry: None,
         loading_in_background: false,
         notifications: Default::default(),
@@ -572,6 +595,7 @@ impl AppController {
 
     fn save_and_render(&mut self) {
         self.track_active_change();
+        self.follow_call();
         self.persist();
         self.render_all();
     }
@@ -597,6 +621,7 @@ impl AppController {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(is_dark);
         }
+        self.pool.set_dark(is_dark);
     }
 
     fn sync_layout(&self) {
@@ -615,6 +640,7 @@ impl AppController {
         self.render_workspace_switcher();
         self.render_rail();
         self.render_header();
+        self.render_status();
     }
 
     fn render_all(&mut self) {
@@ -622,6 +648,7 @@ impl AppController {
         self.render_workspace_switcher();
         self.render_rail();
         self.render_header();
+        self.render_status();
         self.render_tabs();
         self.refresh_stage();
         self.show_downloads();
