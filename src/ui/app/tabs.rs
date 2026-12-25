@@ -310,7 +310,7 @@ impl AppController {
         Self::focus_tab(ctrl);
     }
 
-    fn activate_tab(ctrl: &Rc<RefCell<Self>>, tab_id: &str) {
+    pub(super) fn activate_tab(ctrl: &Rc<RefCell<Self>>, tab_id: &str) {
         {
             let mut c = ctrl.borrow_mut();
             c.state.activate_tab(tab_id);

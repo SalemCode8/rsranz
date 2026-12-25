@@ -14,13 +14,14 @@ use webkit2gtk::{
 
 use super::{set_class, show_window, AppController};
 use crate::domain::downloads::{
-    failure_reason, percent, retry_address, safe_file_name, Download, DownloadList,
+    failure_reason, is_cut_off, percent, retry_address, safe_file_name, Download, DownloadList,
     DownloadStatus, Opening, Speed,
 };
 use crate::domain::state::new_id;
 use crate::domain::tabs::TABS_SESSION;
 use crate::platform::downloads::{
-    download_folder, is_there, open_with_default_program, opening_of, partial_path, place,
+    download_folder, is_network_process_running, is_there, network_process,
+    open_with_default_program, opening_of, partial_path, place,
     remove_partial, show_in_folder,
 };
 use crate::ui::dialogs::open_confirm_dialog;
@@ -44,6 +45,7 @@ struct Transfer {
     id: String,
     download: WebKitDownload,
     phase: Rc<Cell<Phase>>,
+    process: Option<u32>,
     speed: Speed,
     /// Keeps the network session of a service that goes to sleep meanwhile.
     _context: WebContext,
@@ -59,13 +61,29 @@ impl Transfer {
         is_active
     }
 
-    /// The bytes that arrived, and all of them if the server told.
     fn received(&self) -> (u64, Option<u64>) {
-        let total = self.download.response().map(|response| response.content_length());
-        // WebKit turns "unknown" into 0 or the largest number.
-        let total = total.filter(|total| (1..=i64::MAX as u64).contains(total));
-        (self.download.received_data_length(), total)
+        received(&self.download)
     }
+
+    /// Whether the process that downloads is gone. WebKit does not tell, and crashes when such a
+    /// download is cancelled.
+    fn is_lost(&self) -> bool {
+        self.phase.get() == Phase::Active
+            && self.process.is_some_and(|id| !is_network_process_running(id))
+    }
+}
+
+/// The bytes that arrived, and all of them if the server told.
+fn received(download: &WebKitDownload) -> (u64, Option<u64>) {
+    let total = download.response().map(|response| response.content_length());
+    // WebKit turns "unknown" into 0 or the largest number.
+    let total = total.filter(|total| (1..=i64::MAX as u64).contains(total));
+    (download.received_data_length(), total)
+}
+
+fn is_packed(download: &WebKitDownload) -> bool {
+    let headers = download.response().and_then(|response| response.http_headers());
+    headers.is_some_and(|headers| headers.one("Content-Encoding").is_some())
 }
 
 pub(super) struct Downloads {
@@ -84,7 +102,6 @@ pub(super) struct Downloads {
 impl Downloads {
     pub(super) fn new(list: DownloadList, on_action: impl Fn(DownloadAction) + 'static) -> Self {
         let button = gtk::Button::new();
-        button.set_valign(gtk::Align::Center);
         button.style_context().add_class("pill-btn");
         button.style_context().add_class("is-icon");
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
@@ -200,6 +217,7 @@ fn follow(
         id: id.clone(),
         download: download.clone(),
         phase: Rc::clone(&phase),
+        process: network_process(),
         speed: Speed::default(),
         _context: context.clone(),
     };
@@ -248,7 +266,11 @@ fn follow(
     download.connect_finished(move |download| {
         let was_cancelled = phase.replace(Phase::Ended) == Phase::Cancelled;
         let target = target.take();
-        let failure = failure.take().or(was_cancelled.then(String::new));
+        let (size, total) = received(download);
+        let failure = failure.take().or(was_cancelled.then(String::new)).or_else(|| {
+            let is_cut_off = is_cut_off(size, total, is_packed(download));
+            is_cut_off.then(|| "The connection ended before the whole file arrived.".to_string())
+        });
         let ended = match (failure, target) {
             (None, Some((folder, name))) => {
                 let partial = partial_path(&folder, &id);
@@ -267,7 +289,7 @@ fn follow(
                 Err(failure.unwrap_or_else(|| failure_reason(None, "")))
             }
         };
-        let (id, size) = (id.clone(), download.received_data_length());
+        let id = id.clone();
         later(&ctrl, move |c| c.download_ended(&id, ended, size));
     });
 }
@@ -311,6 +333,10 @@ impl AppController {
         if !self.downloads.drawer.is_open() {
             self.toggle_downloads();
         }
+    }
+
+    pub(super) fn is_in_downloads(&self, widget: &gtk::Widget) -> bool {
+        widget.is_ancestor(&self.downloads.drawer.root)
     }
 
     fn save_downloads(&self) {
@@ -380,6 +406,7 @@ impl AppController {
             let Ok(mut c) = ctrl.try_borrow_mut() else {
                 return glib::ControlFlow::Continue;
             };
+            c.end_lost_downloads();
             c.show_progress();
             c.downloads.ticking = !c.downloads.transfers.is_empty();
             if c.downloads.ticking {
@@ -422,7 +449,28 @@ impl AppController {
         }
     }
 
+    fn end_lost_downloads(&mut self) {
+        let Downloads { list, transfers, .. } = &mut self.downloads;
+        let before = transfers.len();
+        transfers.retain(|transfer| {
+            let is_lost = transfer.is_lost();
+            if is_lost {
+                transfer.phase.set(Phase::Ended);
+                if let Ok(folder) = download_folder() {
+                    remove_partial(&partial_path(&folder, &transfer.id));
+                }
+                let reason = "A part of WebKit stopped working.".to_string();
+                list.stop(&transfer.id, DownloadStatus::Failed, reason);
+            }
+            !is_lost
+        });
+        if transfers.len() != before {
+            self.save_and_show_downloads();
+        }
+    }
+
     fn cancel_downloads(&mut self, reason: &str, which: impl Fn(&Download) -> bool) {
+        self.end_lost_downloads();
         let Downloads { list, transfers, .. } = &mut self.downloads;
         for transfer in transfers.iter() {
             if list.get(&transfer.id).is_some_and(&which) && transfer.cancel() {
@@ -482,7 +530,8 @@ impl AppController {
             _ => format!("{running} downloads are still running. You can start them again later."),
         };
         let ctrl = Rc::clone(ctrl);
-        open_confirm_dialog(window.upcast_ref(), QUIT_TITLE, &message, "Quit", move || Self::quit(&ctrl));
+        let on_quit = move || Self::quit(&ctrl);
+        open_confirm_dialog(window.upcast_ref(), QUIT_TITLE, &message, "Quit", on_quit);
         true
     }
 

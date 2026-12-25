@@ -210,13 +210,19 @@ fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{61c}'
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
                 | '\u{200b}'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{feff}'
+                | '\u{ffa0}'
         )
 }
 
@@ -350,6 +356,12 @@ pub fn failure_reason(http_status: Option<u32>, message: &str) -> String {
     }
 }
 
+/// Whether less arrived than the server promised, which WebKit does not tell for every connection.
+/// The total of a packed file says nothing about what is written after unpacking.
+pub fn is_cut_off(received: u64, total: Option<u64>, is_packed: bool) -> bool {
+    !is_packed && total.is_some_and(|total| received < total)
+}
+
 /// The speed over the last few samples.
 #[derive(Debug, Default)]
 pub struct Speed(VecDeque<(f64, u64)>);
@@ -422,6 +434,7 @@ mod tests {
             ("invoice\u{202e}fdp.exe", "invoicefdp.exe"),
             ("\u{2066}\u{200f}\u{61c}\u{feff}\u{200b}x\u{2060}.txt", "x.txt"),
             ("invoice.pdf          .exe", "invoice.pdf .exe"),
+            ("invoice.pdf\u{2800}\u{3164}\u{115f}\u{1160}\u{ffa0}\u{ad}.exe", "invoice.pdf.exe"),
             ("name.txt. . ", "name.txt"),
             ("Übung 写真.png", "Übung 写真.png"),
         ] {
@@ -604,6 +617,17 @@ mod tests {
         assert_eq!(failure_reason(Some(418), "x"), "The server sent an error (418).");
         assert_eq!(failure_reason(Some(200), "No <b>\0space\u{202e}"), "No <b> space");
         assert_eq!(failure_reason(None, " \n"), "The download stopped.");
+    }
+
+    #[test]
+    fn a_download_is_cut_off_when_less_arrived_than_the_server_promised() {
+        assert!(is_cut_off(1_000_000, Some(5_000_000), false));
+        assert!(is_cut_off(0, Some(1), false));
+        assert!(!is_cut_off(5_000_000, Some(5_000_000), false));
+        assert!(!is_cut_off(10, Some(5), false));
+        assert!(!is_cut_off(10, None, false));
+        // The server tells the packed size, and the unpacked file can be smaller.
+        assert!(!is_cut_off(3, Some(23), true));
     }
 
     #[test]

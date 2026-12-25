@@ -35,6 +35,8 @@ pub struct TraySnapshot {
     pub indirect: bool,
     pub window_visible: bool,
     pub do_not_disturb: bool,
+    /// The devices that pages use, for example "camera and microphone".
+    pub captured: String,
     pub workspaces: Vec<TrayWorkspace>,
 }
 
@@ -43,6 +45,7 @@ pub enum TrayEvent {
     ToggleWindow,
     ActivateWorkspace(String),
     ToggleDoNotDisturb,
+    StopCapture,
     Quit,
     /// An icon became visible to the user, or stopped being visible.
     ShownChanged(bool),
@@ -245,11 +248,18 @@ fn badge_text(unread: u32) -> String {
 }
 
 fn description(snapshot: &TraySnapshot) -> String {
+    if !snapshot.captured.is_empty() {
+        return format!("Switchboard uses your {}", snapshot.captured);
+    }
     match snapshot.unread {
         0 if snapshot.indirect => "Switchboard: new activity".into(),
         0 => "Switchboard".into(),
         unread => format!("Switchboard: {unread} unread"),
     }
+}
+
+fn stop_label(snapshot: &TraySnapshot) -> Option<String> {
+    (!snapshot.captured.is_empty()).then(|| format!("Stop {}", snapshot.captured))
 }
 
 fn visibility_label(snapshot: &TraySnapshot) -> &'static str {
@@ -269,17 +279,30 @@ fn rounded_square(cr: &Context, x: f64, y: f64, side: f64, r: f64) {
     cr.close_path();
 }
 
-/// A blue tile with four squares; a red tile with the count while something is unread.
-fn render(size: i32, unread: u32, indirect: bool) -> anyhow::Result<ImageSurface> {
+/// A blue tile with four squares; a red tile with the count while something is unread. Both are
+/// orange with a white edge while a page uses the camera, the microphone or the screen.
+fn render(size: i32, snapshot: &TraySnapshot) -> anyhow::Result<ImageSurface> {
+    let (unread, indirect) = (snapshot.unread, snapshot.indirect);
+    let is_capturing = !snapshot.captured.is_empty();
     let surface = ImageSurface::create(Format::ARgb32, size, size)?;
     let cr = Context::new(&surface)?;
     let scale = f64::from(size) / 16.0;
     cr.scale(scale, scale);
 
     rounded_square(&cr, 0.0, 0.0, 16.0, 4.0);
-    if unread > 0 {
-        cr.set_source_rgb(0.84, 0.0, 0.08);
+    if is_capturing {
+        cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.fill()?;
+        rounded_square(&cr, 1.0, 1.0, 14.0, 3.0);
+    }
+    let tile = match (is_capturing, unread > 0) {
+        (true, _) => (0.76, 0.33, 0.0),
+        (false, true) => (0.84, 0.0, 0.08),
+        (false, false) => (0.04, 0.45, 0.93),
+    };
+    cr.set_source_rgb(tile.0, tile.1, tile.2);
+    cr.fill()?;
+    if unread > 0 {
         let text = badge_text(unread);
         cr.select_font_face("Sans", FontSlant::Normal, FontWeight::Bold);
         cr.set_font_size(12.0);
@@ -304,8 +327,6 @@ fn render(size: i32, unread: u32, indirect: bool) -> anyhow::Result<ImageSurface
         return Ok(surface);
     }
 
-    cr.set_source_rgb(0.04, 0.45, 0.93);
-    cr.fill()?;
     cr.set_source_rgb(1.0, 1.0, 1.0);
     for (x, y) in [(3.0, 3.0), (9.0, 3.0), (3.0, 9.0), (9.0, 9.0)] {
         rounded_square(&cr, x, y, 4.0, 1.0);
@@ -357,15 +378,32 @@ mod tests {
     }
 
     #[test]
+    fn a_device_in_use_is_named_and_can_be_stopped() {
+        let mut snapshot = snapshot(3, false);
+        assert_eq!(stop_label(&snapshot), None);
+        snapshot.captured = "camera and microphone".into();
+        assert_eq!(description(&snapshot), "Switchboard uses your camera and microphone");
+        assert_eq!(stop_label(&snapshot).as_deref(), Some("Stop camera and microphone"));
+    }
+
+    #[test]
     fn rendered_icon_tells_idle_activity_and_unread_apart() {
         for size in [16, 22, 24] {
-            let mut idle = render(size, 0, false).unwrap();
-            let mut activity = render(size, 0, true).unwrap();
-            let mut unread = render(size, 7, true).unwrap();
+            let mut idle = render(size, &snapshot(0, false)).unwrap();
+            let mut activity = render(size, &snapshot(0, true)).unwrap();
+            let mut unread = render(size, &snapshot(7, true)).unwrap();
+            let in_use = |unread| TraySnapshot {
+                captured: "camera".into(),
+                ..snapshot(unread, false)
+            };
             let (dot, edge) = (size as usize * 13 / 16, size as usize / 2);
             assert_eq!(pixel(&mut idle, 0, 0), 0, "corner must stay transparent");
             assert_ne!(pixel(&mut idle, dot, dot), pixel(&mut activity, dot, dot));
             assert_ne!(pixel(&mut idle, edge, 1), pixel(&mut unread, edge, 1));
+            for (count, mut other) in [(0, idle), (7, unread)] {
+                let mut camera = render(size, &in_use(count)).unwrap();
+                assert_ne!(pixel(&mut camera, 2, edge), pixel(&mut other, 2, edge));
+            }
         }
     }
 

@@ -145,6 +145,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     }
     let initial_state = store.load();
     let last_active_service = initial_state.active_service_id.clone();
+    let last_on_stage = initial_state.on_stage();
     let start_minimized = initial_state.settings.start_minimized;
 
     let window = gtk::ApplicationWindow::new(app);
@@ -393,7 +394,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         self_ref: None,
         tray: None,
         last_active_service,
-        last_on_stage: Vec::new(),
+        last_on_stage,
         seen_geometry: None,
         loading_in_background: false,
         notifications: Default::default(),

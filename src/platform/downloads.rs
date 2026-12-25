@@ -11,6 +11,8 @@ const MAX_NUMBER: u32 = 9999;
 const FILE_MANAGER: &str = "org.freedesktop.FileManager1";
 const FILE_MANAGER_PATH: &str = "/org/freedesktop/FileManager1";
 const CALL_TIMEOUT_MS: i32 = 5000;
+/// WebKit writes the whole address of a download into this attribute of the file.
+const ORIGIN: &str = "xattr::xdg.origin.url";
 
 /// The download folder of the user, created if it is missing.
 pub fn download_folder() -> io::Result<PathBuf> {
@@ -45,10 +47,38 @@ pub fn place(partial: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
         let moved = fs::rename(partial, &target);
         if moved.is_err() {
             let _ = fs::remove_file(&target);
+        } else {
+            // The address can hold a secret, which would go wherever the file is copied.
+            let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
+            let file = gio::File::for_path(&target);
+            let _ = file.set_attribute_string(ORIGIN, "", flags, gio::Cancellable::NONE);
         }
         return moved.map(|()| target);
     }
     Err(ErrorKind::AlreadyExists.into())
+}
+
+/// The process of WebKit through which this app downloads.
+pub fn network_process() -> Option<u32> {
+    let entries = fs::read_dir("/proc").ok()?.flatten();
+    let mut ids = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    ids.find(|id| is_network_process_running(*id))
+}
+
+pub fn is_network_process_running(id: u32) -> bool {
+    let stat = fs::read(format!("/proc/{id}/stat")).unwrap_or_default();
+    is_network_process(&String::from_utf8_lossy(&stat), std::process::id())
+}
+
+/// Reads "id (name) state parent …", where Linux cuts the name to 15 letters.
+fn is_network_process(stat: &str, parent: u32) -> bool {
+    let Some((name, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut rest = rest.split_whitespace();
+    let is_running = rest.next().is_some_and(|state| !matches!(state, "Z" | "X"));
+    let has_parent = rest.next().is_some_and(|id| id.parse() == Ok(parent));
+    name.split_once('(').is_some_and(|(_, name)| name == "WebKitNetworkPr") && is_running && has_parent
 }
 
 /// Whether the file is still there, and still a file.
@@ -181,6 +211,43 @@ mod tests {
         remove_partial(&path);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_finished_file_does_not_carry_its_address() {
+        let dir = temp_dir();
+        let partial = partial(&dir, "1");
+        let address = |path: &Path| {
+            let flags = gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS;
+            let info = gio::File::for_path(path).query_info(ORIGIN, flags, gio::Cancellable::NONE);
+            info.unwrap().attribute_string(ORIGIN).unwrap_or_default()
+        };
+        let secret = "https://example.com/a?token=secret";
+        let marked = gio::File::for_path(&partial).set_attribute_string(
+            ORIGIN,
+            secret,
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        );
+        // Not every file system can hold it.
+        if marked.is_ok() {
+            assert_eq!(address(&partial), secret);
+        }
+        assert_eq!(address(&place(&partial, &dir, "a.txt").unwrap()), "");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_process_is_the_one_that_downloads_only_while_it_runs_for_this_app() {
+        let stat = |name: &str, state: &str, parent: u32| {
+            format!("71 ({name}) {state} {parent} 71 71 0 -1 4194304")
+        };
+        assert!(is_network_process(&stat("WebKitNetworkPr", "S", 7), 7));
+        assert!(!is_network_process(&stat("WebKitNetworkPr", "Z", 7), 7));
+        assert!(!is_network_process(&stat("WebKitNetworkPr", "S", 8), 7));
+        assert!(!is_network_process(&stat("WebKitWebProces", "S", 7), 7));
+        assert!(!is_network_process(&stat("a) S 7 (WebKitNetworkPr", "S", 8), 7));
+        assert!(!is_network_process("", 7));
     }
 
     #[test]

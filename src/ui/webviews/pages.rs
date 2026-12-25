@@ -287,6 +287,8 @@ impl WebViewPool {
         }
     }
 
+    /// The view has to end with its frame: WebKit's bindings keep one reference too many to the
+    /// window of a script, so dropping the view alone would leave its page running unseen.
     pub fn unload_page(&mut self, id: &str) {
         if let Some(page) = self.pages.remove(id) {
             Self::detach_widget(page.frame.upcast_ref());

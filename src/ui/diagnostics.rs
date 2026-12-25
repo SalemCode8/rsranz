@@ -89,7 +89,8 @@ pub fn build_diagnostics_page(
 
     let note = text_label(
         "Clearing the cache only removes downloaded copies of pages and images. \
-         Sign-ins, site data and offline files stay.",
+         Sign-ins, site data and offline files stay. Files in your download folder are not \
+         counted, and their list is cleared in the downloads panel (Ctrl+J).",
     );
     note.set_line_wrap(true);
     note.set_max_width_chars(60);
@@ -325,7 +326,7 @@ impl Page {
             };
             let usage: Vec<_> = page.usage.borrow().iter().copied().flatten().collect();
             let written = file.replace_contents(
-                report(&page.state, &usage).as_bytes(),
+                report(&page.state, &page.store.load_downloads(), &usage).as_bytes(),
                 None,
                 false,
                 gio::FileCreateFlags::NONE,

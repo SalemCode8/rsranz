@@ -7,7 +7,9 @@ use gtk::glib::translate::{from_glib, ToGlibPtrMut};
 use gtk::prelude::*;
 use gtk::{gdk, gdk_pixbuf, glib};
 
-use super::{description, render, visibility_label, Message, Queue, TrayEvent, TraySnapshot};
+use super::{
+    description, render, stop_label, visibility_label, Message, Queue, TrayEvent, TraySnapshot,
+};
 
 const INITIAL_SIZE: i32 = 22;
 const IS_VIEWABLE: c_int = 2;
@@ -206,7 +208,7 @@ fn draw(icon: &glib::Object, snapshot: &TraySnapshot) {
 }
 
 fn pixbuf(size: i32, snapshot: &TraySnapshot) -> Option<gdk_pixbuf::Pixbuf> {
-    let surface = render(size, snapshot.unread, snapshot.indirect).ok()?;
+    let surface = render(size, snapshot).ok()?;
     gdk::pixbuf_get_from_surface(&surface, 0, 0, size, size)
 }
 
@@ -218,6 +220,13 @@ fn fill_menu(menu: &gtk::Menu, snapshot: &TraySnapshot, queue: &Arc<Queue>) {
         let queue = Arc::clone(queue);
         move || queue.send(Message::User(event.clone()))
     };
+
+    if let Some(label) = stop_label(snapshot) {
+        let stop = gtk::MenuItem::with_label(&label);
+        let on_stop = emit(TrayEvent::StopCapture);
+        stop.connect_activate(move |_| on_stop());
+        menu.append(&stop);
+    }
 
     let toggle = gtk::MenuItem::with_label(visibility_label(snapshot));
     let on_toggle = emit(TrayEvent::ToggleWindow);

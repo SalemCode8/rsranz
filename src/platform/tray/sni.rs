@@ -11,7 +11,7 @@ use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, Submenu};
 use ksni::{Category, Icon, MenuItem, ToolTip};
 
 use super::{
-    description, render, visibility_label, Message, Queue, TrayEvent, TraySnapshot,
+    description, render, stop_label, visibility_label, Message, Queue, TrayEvent, TraySnapshot,
     SNI_ANSWER_TIMEOUT,
 };
 
@@ -198,7 +198,7 @@ fn icons(snapshot: &TraySnapshot) -> anyhow::Result<Vec<Icon>> {
     ICON_SIZES
         .into_iter()
         .map(|size| {
-            let surface = render(size, snapshot.unread, snapshot.indirect)?;
+            let surface = render(size, snapshot)?;
             Ok(Icon {
                 width: size,
                 height: size,
@@ -286,7 +286,15 @@ impl ksni::Tray for Item {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let workspaces = &self.snapshot.workspaces;
-        vec![
+        let stop = stop_label(&self.snapshot).map(|label| {
+            StandardItem {
+                label,
+                activate: Box::new(|item: &mut Self, _| item.emit(TrayEvent::StopCapture)),
+                ..Default::default()
+            }
+            .into()
+        });
+        let mut menu = vec![
             StandardItem {
                 label: visibility_label(&self.snapshot).into(),
                 activate: Box::new(|item: &mut Self, _| item.emit(TrayEvent::ToggleWindow)),
@@ -332,7 +340,9 @@ impl ksni::Tray for Item {
                 ..Default::default()
             }
             .into(),
-        ]
+        ];
+        menu.splice(0..0, stop);
+        menu
     }
 }
 
@@ -424,6 +434,21 @@ mod tests {
                 .collect();
             assert_eq!(labels, [expected, "Quit"]);
         }
+    }
+
+    #[test]
+    fn menu_starts_with_the_way_to_stop_a_device_in_use() {
+        let mut item = item(false);
+        item.snapshot.captured = "microphone".into();
+        let Some(MenuItem::Standard(entry)) = item.menu().into_iter().next() else {
+            panic!("no entry");
+        };
+        assert_eq!(entry.label, "Stop microphone");
+        (entry.activate)(&mut item, None);
+        assert_eq!(
+            gtk::glib::MainContext::new().block_on(item.queue.recv()),
+            Message::User(TrayEvent::StopCapture)
+        );
     }
 
     #[test]

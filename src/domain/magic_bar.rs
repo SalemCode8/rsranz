@@ -426,7 +426,7 @@ pub fn build_magic_bar_items(
             id: "act:downloads".to_string(),
             group: MagicBarGroup::Actions,
             title: "Downloads".to_string(),
-            subtitle: "Files that you downloaded from your services".to_string(),
+            subtitle: "Files that you downloaded".to_string(),
             keywords: vec!["files".to_string(), "save".to_string(), "progress".to_string()],
             badge: None,
             dot_color: None,

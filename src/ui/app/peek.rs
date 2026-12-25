@@ -346,6 +346,31 @@ impl AppController {
         }
     }
 
+    /// Whether a tab or a preview is what the main window shows.
+    pub(super) fn is_page_shown(&self, id: &str) -> bool {
+        self.state.active_tab_id.as_deref() == Some(id)
+            || self.visible_peek().is_some_and(|peek| peek.id == id)
+    }
+
+    /// Goes to a service, a tab or a preview, by the id of its page.
+    pub(super) fn open_page(ctrl: &Rc<RefCell<Self>>, id: &str) {
+        let owner = ctrl.borrow().origin_of(&ViewId::Page(id.to_string())).map(|(owner, _)| owner);
+        let tab_id = match owner {
+            Some(ViewId::Page(tab_id)) => tab_id,
+            Some(ViewId::Service(service_id)) => return Self::open_service(ctrl, &service_id),
+            None => return Self::open_service(ctrl, id),
+        };
+        {
+            let mut c = ctrl.borrow_mut();
+            let tab = c.state.tabs.iter().find(|tab| tab.id == tab_id);
+            let Some(workspace_id) = tab.map(|tab| tab.workspace_id.clone()) else {
+                return;
+            };
+            let _ = c.state.activate_workspace(&workspace_id);
+        }
+        Self::activate_tab(ctrl, &tab_id);
+    }
+
     pub(super) fn visible_peek(&self) -> Option<&Peek> {
         self.peeks.iter().rev().find(|peek| peek.is_ready && self.is_on_stage(&peek.owner))
     }
@@ -376,10 +401,19 @@ impl AppController {
         }
         let id = {
             let c = ctrl.borrow();
-            let is_elsewhere = c.window.focused_widget().is_some_and(|focus| {
-                focus.ancestor(gtk::Popover::static_type()).is_some() || c.is_in_find_bar(&focus)
+            let focus = c.window.focused_widget();
+            let is_elsewhere = focus.as_ref().is_some_and(|focus| {
+                focus.ancestor(gtk::Popover::static_type()).is_some()
+                    || c.is_in_find_bar(focus)
+                    || c.is_in_downloads(focus)
             });
-            c.visible_peek().filter(|_| !is_elsewhere).map(|peek| peek.id.clone())
+            // It first answers a question of the page.
+            let is_answer = |peek: &&Peek| {
+                c.activity(&peek.id).asking
+                    && focus.as_ref().is_some_and(|focus| focus.is_ancestor(&peek.layer))
+            };
+            let peek = c.visible_peek().filter(|peek| !is_elsewhere && !is_answer(peek));
+            peek.map(|peek| peek.id.clone())
         };
         let Some(id) = id else {
             return false;
@@ -398,7 +432,12 @@ impl AppController {
                 ViewId::Service(id) => self.pool.is_loaded(id),
                 ViewId::Page(id) => self.state.tabs.iter().any(|tab| &tab.id == id),
             };
-            !owner_is_loaded || peek.is_script_window && self.pool.page_view(&peek.id).is_none()
+            let is_asleep = peek.service_id.as_ref().is_some_and(|id| {
+                !self.state.is_enabled(id) || self.state.is_hibernated(id)
+            });
+            !owner_is_loaded
+                || is_asleep
+                || peek.is_script_window && self.pool.page_view(&peek.id).is_none()
         };
         let gone: Vec<String> = self.peeks.iter().filter(is_gone).map(|p| p.id.clone()).collect();
         for id in gone {

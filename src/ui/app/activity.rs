@@ -12,6 +12,7 @@ use webkit2gtk::{MediaCaptureState, WebView, WebViewExt};
 use super::permissions::Page;
 use super::rail::connect_context_menu;
 use super::AppController;
+use crate::domain::tabs::ShownAddress;
 use crate::domain::types::{RailEntry, ServiceItem};
 use crate::ui::icons::{build_icon, icon_button, Icon};
 
@@ -135,6 +136,26 @@ impl AppController {
 
     pub(super) fn activity(&self, id: &str) -> Activity {
         self.page(id).map(|page| page.activity()).unwrap_or_default()
+    }
+
+    /// The devices that any page uses.
+    pub(super) fn all_captured(&self) -> String {
+        let any = |uses: fn(Activity) -> bool| self.pages.keys().any(|id| uses(self.activity(id)));
+        let used = Activity {
+            camera: any(|page| page.camera),
+            microphone: any(|page| page.microphone),
+            screen: any(|page| page.screen),
+            ..Activity::default()
+        };
+        used.captured()
+    }
+
+    pub(super) fn stop_all_captures(&self) {
+        for page in self.pages.values().filter_map(Weak::upgrade) {
+            if page.activity().is_capturing() {
+                page.stop_capture();
+            }
+        }
     }
 
     pub(super) fn stop_capture(&self, id: &str) {
@@ -275,10 +296,14 @@ impl AppController {
         speaker
     }
 
+    /// A tab or a preview is called by its site, because it can give itself any title.
     fn page_name(&self, id: &str) -> String {
-        let service = self.state.services.iter().find(|s| s.id == id).map(|s| &s.name);
-        let tab = || self.state.tabs.iter().find(|tab| tab.id == id).map(|tab| &tab.title);
-        let name = service.or_else(tab).map(|name| name.replace('\0', "")).unwrap_or_default();
+        let service = self.service_name(Some(id)).map(|name| name.replace('\0', ""));
+        let site = || {
+            let status = self.pool.page_status(id)?;
+            Some(ShownAddress::new(status.address()).site().to_string())
+        };
+        let name = service.or_else(site).unwrap_or_default();
         if name.trim().is_empty() { "A page".to_string() } else { name }
     }
 
@@ -294,7 +319,7 @@ impl AppController {
         let mut statuses: Vec<Status> = Vec::new();
         for id in self.pages.keys() {
             let mut activity = Activity { audible: false, ..self.activity(id) };
-            activity.asking &= !in_rail(id) && !stage.contains(id);
+            activity.asking &= !in_rail(id) && !stage.contains(id) && !self.is_page_shown(id);
             if activity != Activity::default() {
                 statuses.push(Status { id: id.clone(), name: self.page_name(id), activity });
             }
@@ -303,6 +328,7 @@ impl AppController {
         if statuses == self.status_shown {
             return;
         }
+        self.sync_tray();
         for child in self.status_box.children() {
             self.status_box.remove(&child);
         }
@@ -354,7 +380,7 @@ impl AppController {
             let id = status.id.clone();
             button.connect_clicked(move |_| {
                 if let Some(ctrl) = ctrl.upgrade() {
-                    AppController::open_service(&ctrl, &id);
+                    AppController::open_page(&ctrl, &id);
                 }
             });
         }
@@ -365,7 +391,8 @@ impl AppController {
 
 fn status_label(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
-    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    // The end of a site tells who it belongs to.
+    label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     label.set_max_width_chars(MAX_NAME_CHARS);
     label
 }

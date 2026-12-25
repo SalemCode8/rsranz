@@ -119,6 +119,7 @@ impl AppController {
             indirect: badge.indirect,
             window_visible: is_on_screen(&self.window),
             do_not_disturb: self.state.settings.do_not_disturb,
+            captured: self.all_captured(),
             workspaces: workspaces
                 .map(|workspace| TrayWorkspace {
                     id: workspace.id.clone(),
@@ -153,6 +154,7 @@ impl AppController {
                 show_window(&window);
             }
             TrayEvent::ToggleDoNotDisturb => ctrl.borrow_mut().toggle_quiet(),
+            TrayEvent::StopCapture => ctrl.borrow().stop_all_captures(),
             TrayEvent::Quit => {
                 if !Self::ask_before_quit(ctrl) {
                     Self::quit(ctrl);

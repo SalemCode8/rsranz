@@ -94,7 +94,9 @@ impl FindBar {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         root.style_context().add_class("find-bar");
         let entry = gtk::Entry::new();
-        entry.set_width_chars(28);
+        // Shrinks in the mini window.
+        entry.set_width_chars(8);
+        entry.set_max_width_chars(28);
         entry.set_placeholder_text(Some("Find in page"));
         entry.set_tooltip_text(Some("Text to find"));
         entry.style_context().add_class("address-entry");

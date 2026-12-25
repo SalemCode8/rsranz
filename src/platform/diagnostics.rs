@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use gtk::glib;
 use thiserror::Error;
 
+use crate::domain::downloads::DownloadList;
 use crate::domain::types::AppState;
 use crate::persistence::{names_one_folder, StateStore};
 
@@ -119,7 +120,8 @@ fn disk_usage(root: &Path, skip: Option<&Path>) -> u64 {
 
 /// `usage` is for each service, and then for the browser tabs. Services appear by position only:
 /// the report must be safe to post in public.
-pub fn report(state: &AppState, usage: &[ServiceUsage]) -> String {
+pub fn report(state: &AppState, downloads: &DownloadList, usage: &[ServiceUsage]) -> String {
+    let answers = state.services.iter().map(|s| s.options.permissions.len()).sum::<usize>();
     let mut lines = vec!["Switchboard diagnostic report".to_string()];
     lines.extend(versions().map(|(name, version)| format!("{name} version: {version}")));
     let sizes = |usage: ServiceUsage| {
@@ -137,6 +139,8 @@ pub fn report(state: &AppState, usage: &[ServiceUsage]) -> String {
         format!("Hibernated: {}", state.hibernated_ids.len()),
         format!("Popped out: {}", state.popped_out_ids.len()),
         format!("Browser tabs: {}", state.tabs.len()),
+        format!("Saved permission answers: {answers}"),
+        format!("Listed downloads: {}", downloads.entries().len()),
         format!(
             "Total storage: {}",
             sizes(ServiceUsage {
@@ -166,6 +170,7 @@ fn plain_label(value: Option<OsString>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::types::PermissionKind;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     struct Fixture {
@@ -351,7 +356,14 @@ mod tests {
             ServiceUsage { data: 0, cache: 7_000_000 },
             ServiceUsage { data: 5_000_000, cache: 0 },
         ];
-        let text = report(&state, &usage);
+        state.services[0].options.remember_permission(
+            "https://private.example",
+            &[PermissionKind::Camera, PermissionKind::Microphone],
+            true,
+        );
+        let raw = br#"[{"id":"00000000-0000-0000-0000-000000000001","service_id":"id-aaa",
+            "name":"Secret.pdf","status":"failed","reason":"token","url":"https://private.example/token"}]"#;
+        let text = report(&state, &DownloadList::from_saved(raw), &usage);
         for wanted in [
             env!("CARGO_PKG_VERSION"),
             "GTK",
@@ -362,6 +374,8 @@ mod tests {
             "Services: 2",
             "Hibernated: 1",
             "Browser tabs: 1",
+            "Saved permission answers: 2",
+            "Listed downloads: 1",
             &format!("Browser tab storage: data {}", glib::format_size(5_000_000)),
             &glib::format_size(3_000_000),
             &glib::format_size(7_000_000),
