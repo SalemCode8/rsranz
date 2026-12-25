@@ -500,6 +500,9 @@ fn popout_title(service: &ServiceItem) -> String {
 fn apply_page_options(view: &WebView, options: &ServiceOptions) {
     if let Some(settings) = WebViewExt::settings(view) {
         settings.set_user_agent(Some(options.user_agent.as_str()).filter(|agent| !agent.is_empty()));
+        // Going back to a cached page would bring back styles and scripts that were removed since.
+        let is_plain = options.custom_css.trim().is_empty() && options.custom_js.trim().is_empty();
+        settings.set_enable_page_cache(is_plain);
     }
     let Some(content) = view.user_content_manager() else {
         return;

@@ -8,13 +8,13 @@ pub struct UnreadGroup {
     pub services: Vec<(ServiceItem, BadgeCounts)>,
 }
 
-/// Every service with unread messages or activity, by workspace, in the order of the rail.
+/// Every service that shows a badge, by workspace, in the order of the rail.
 pub fn unread_groups(
     state: &AppState,
     runtime: &HashMap<String, ServiceRuntime>,
 ) -> Vec<UnreadGroup> {
     let unread = |service: &ServiceItem| {
-        let badge = runtime.get(&service.id)?.badge;
+        let badge = service.options.visible_badge(runtime.get(&service.id)?.badge);
         (badge != BadgeCounts::default()).then(|| (service.clone(), badge))
     };
     state
@@ -77,5 +77,19 @@ mod tests {
             found,
             [("Main", vec![("Mail", 0)]), ("Work", vec![("Chat", 3), ("Tasks", 0)])]
         );
+
+        for service in &mut state.services {
+            match service.name.as_str() {
+                "Mail" => service.options.show_activity_dot = false,
+                "Chat" => service.options.show_unread_count = false,
+                "Tasks" => service.options.enabled = false,
+                _ => {}
+            }
+        }
+        let groups = unread_groups(&state, &runtime);
+        assert_eq!(groups.len(), 1);
+        let (service, badge) = &groups[0].services[0];
+        assert_eq!((service.name.as_str(), groups[0].services.len()), ("Chat", 1));
+        assert_eq!(*badge, BadgeCounts { direct: 0, indirect: true });
     }
 }

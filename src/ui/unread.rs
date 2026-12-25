@@ -62,7 +62,13 @@ fn service_row(
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let icon = match favicon {
         Some(surface) => build_favicon_area(surface.clone(), 16),
-        None => build_color_dot(&service.color, 10),
+        None => {
+            let dot = build_color_dot(&service.color, 10);
+            // As wide as an icon, so that the names line up.
+            dot.set_margin_start(3);
+            dot.set_margin_end(3);
+            dot
+        }
     };
     line.pack_start(&icon, false, false, 0);
     let name = gtk::Label::new(Some(&service.name));

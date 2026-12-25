@@ -76,7 +76,7 @@ pub fn build_diagnostics_page(
     let scroller = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroller.set_propagate_natural_height(true);
-    scroller.set_max_content_height(280);
+    scroller.set_max_content_height(200);
     scroller.add(&table);
     root.pack_start(&scroller, true, true, 0);
 

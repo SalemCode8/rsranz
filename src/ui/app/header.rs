@@ -57,6 +57,7 @@ impl AppController {
                     .pack_start(&build_color_dot(&service.color, 10), false, false, 0);
             }
             let title = gtk::Label::new(Some(&service.name));
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             title.style_context().add_class("header-title");
             self.header_box.pack_start(&title, false, false, 0);
 
@@ -94,12 +95,15 @@ impl AppController {
                     && (s.id == service.id || self.state.split_involves(&s.id))
             }) {
                 let percent = zoomed.options.zoom_percent;
-                let chip = gtk::Label::new(Some(&if split {
-                    format!("{} {percent}%", zoomed.name)
-                } else {
-                    format!("{percent}%")
-                }));
-                chip.set_tooltip_text(Some("Zoom (Ctrl+0 to reset)"));
+                let chip = gtk::Label::new(Some(&format!("{percent}%")));
+                if split {
+                    // A long name is cut short, but never the number.
+                    chip.set_text(&format!("{percent}% {}", zoomed.name));
+                    chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    chip.set_width_chars(5);
+                }
+                let tooltip = format!("Zoom of {} (Ctrl+0 to reset)", zoomed.name);
+                chip.set_tooltip_text(Some(&tooltip));
                 chip.style_context().add_class("state-chip");
                 self.header_box.pack_start(&chip, false, false, 0);
             }

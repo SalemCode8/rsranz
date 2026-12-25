@@ -1310,7 +1310,7 @@ mod tests {
                 let length = model[ws].1.len();
                 let chosen = (length > 0).then(|| pick(length));
                 let entry = chosen.map(|index| model[ws].1[index].clone());
-                match (pick(9), entry) {
+                match (pick(10), entry) {
                     (0, _) => {
                         let id = state
                             .create_service("S", "s.test", Some(&ws_id), "", "", true, &mut make_id)
@@ -1360,7 +1360,7 @@ mod tests {
                             color: "",
                             initials: "",
                             muted: false,
-                            options: ServiceOptions::default(),
+                            options: ServiceOptions { enabled: pick(2) == 0, ..Default::default() },
                         };
                         state.update_service(&id, update).unwrap();
                         if target != ws {
@@ -1378,6 +1378,13 @@ mod tests {
                         model[ws].1.retain(|e| e != &entry);
                         model[target].1.insert(at, entry);
                     }
+                    (9, Some(RailEntry::Service(id))) => match pick(5) {
+                        0 => state.set_service_enabled(&id, pick(2) == 0).unwrap(),
+                        1 => drop(state.zoom_service(&id, ZoomStep::In).unwrap()),
+                        2 => drop(state.popout_service(&id)),
+                        3 => drop(state.hibernate_service(&id)),
+                        _ => state.activate_service(&id).unwrap(),
+                    },
                     _ => {}
                 }
 

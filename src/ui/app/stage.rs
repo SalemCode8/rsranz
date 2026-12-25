@@ -61,7 +61,8 @@ impl AppController {
             return;
         }
 
-        if self.state.split.enabled {
+        let is_disabled = self.state.active_service().is_some_and(|s| !s.options.enabled);
+        if self.state.split.enabled && !is_disabled {
             let (Some(primary_id), Some(secondary_id)) = (
                 self.state.split.primary_id.clone(),
                 self.state.split.secondary_id.clone(),
