@@ -23,6 +23,9 @@ use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
 
 const MAX_RECENT: usize = 12;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
+const BACKGROUND_LOAD_INTERVAL: Duration = Duration::from_millis(250);
+/// About 10 s, so that a page that never finishes does not hold up the others.
+const BACKGROUND_LOAD_MAX_WAITS: u32 = 40;
 
 pub use tray::show_window;
 
@@ -43,6 +46,7 @@ pub struct AppController {
     last_active_service: Option<String>,
     // Size and state the window was last seen with; the size is the one it has unmaximized.
     seen_geometry: Option<WindowGeometry>,
+    loading_in_background: bool,
 }
 
 fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
@@ -223,6 +227,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         tray: None,
         last_active_service,
         seen_geometry: None,
+        loading_in_background: false,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
@@ -441,9 +446,47 @@ impl AppController {
         self.render_rail();
         self.render_header();
         self.render_stage();
-        // Unread counts come from page titles, so the services out of sight are loaded too.
-        for service in self.state.awake_services() {
-            self.pool.ensure_view(service);
+        self.load_in_background();
+    }
+
+    /// Unread counts come from page titles, so the services out of sight are loaded too: one at a
+    /// time, after the one on screen.
+    fn load_in_background(&mut self) {
+        let none_left = self.state.next_to_load(|id| self.pool.is_loaded(id)).is_none();
+        if self.loading_in_background || none_left {
+            return;
         }
+        let Some(ctrl) = self.self_ref.as_ref().map(Rc::downgrade) else {
+            return;
+        };
+        self.loading_in_background = true;
+        let mut current = self.state.active_service_id.clone();
+        let mut waits = 0;
+        glib::timeout_add_local(BACKGROUND_LOAD_INTERVAL, move || {
+            let Some(ctrl) = ctrl.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let Ok(mut c) = ctrl.try_borrow_mut() else {
+                return glib::ControlFlow::Continue;
+            };
+            let c = &mut *c;
+            // self_ref is cleared at teardown.
+            if c.self_ref.is_none() {
+                return glib::ControlFlow::Break;
+            }
+            waits += 1;
+            let busy = current.as_ref().is_some_and(|id| c.pool.is_loading(id));
+            if busy && waits < BACKGROUND_LOAD_MAX_WAITS {
+                return glib::ControlFlow::Continue;
+            }
+            let Some(next) = c.state.next_to_load(|id| c.pool.is_loaded(id)) else {
+                c.loading_in_background = false;
+                return glib::ControlFlow::Break;
+            };
+            c.pool.ensure_view(next);
+            current = Some(next.id.clone());
+            waits = 0;
+            glib::ControlFlow::Continue
+        });
     }
 }

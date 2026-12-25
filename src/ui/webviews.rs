@@ -326,6 +326,14 @@ impl WebViewPool {
         self.runtime.borrow_mut().remove(service_id);
     }
 
+    pub fn is_loaded(&self, service_id: &str) -> bool {
+        self.views.contains_key(service_id)
+    }
+
+    pub fn is_loading(&self, service_id: &str) -> bool {
+        self.runtime.borrow().get(service_id).is_some_and(|entry| entry.loading)
+    }
+
     pub fn data_manager(&self, service_id: &str) -> Option<WebsiteDataManager> {
         self.views.get(service_id)?.website_data_manager()
     }

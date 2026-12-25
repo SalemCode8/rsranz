@@ -105,8 +105,12 @@ impl AppState {
         self.hibernated_ids.iter().any(|id| id == service_id)
     }
 
-    pub fn awake_services(&self) -> impl Iterator<Item = &ServiceItem> {
-        self.services.iter().filter(|s| !self.is_hibernated(&s.id))
+    /// The service to load next in the background, from the active workspace if it has one left.
+    pub fn next_to_load(&self, is_loaded: impl Fn(&str) -> bool) -> Option<&ServiceItem> {
+        self.services
+            .iter()
+            .filter(|s| !self.is_hibernated(&s.id) && !is_loaded(&s.id))
+            .min_by_key(|s| s.workspace_id != self.active_workspace_id)
     }
 
     pub fn split_involves(&self, service_id: &str) -> bool {
@@ -811,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn awake_services_span_all_workspaces_and_skip_hibernated_ones() {
+    fn background_loading_starts_with_the_active_workspace_and_skips_hibernated_services() {
         let mut make_id = seq_id();
         let mut state = AppState::initial_with_id(&mut make_id);
         let mail = state
@@ -828,8 +832,11 @@ mod tests {
             .unwrap();
         state.hibernate_service(&chat).unwrap();
 
-        let awake: Vec<&str> = state.awake_services().map(|s| s.id.as_str()).collect();
-        assert_eq!(awake, [mail.as_str(), docs.as_str()]);
+        let mut loaded: Vec<String> = Vec::new();
+        while let Some(next) = state.next_to_load(|id| loaded.iter().any(|l| l == id)) {
+            loaded.push(next.id.clone());
+        }
+        assert_eq!(loaded, [docs, mail]);
     }
 
     #[test]
