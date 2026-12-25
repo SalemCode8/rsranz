@@ -1,16 +1,18 @@
 use std::cell::RefCell;
 use std::fs;
-use std::io::{self, ErrorKind};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+use crate::domain::downloads::DownloadList;
 use crate::domain::state::sanitize_loaded_state;
 use crate::domain::tabs::TABS_SESSION;
 use crate::domain::types::AppState;
 
 const STATE_FILE: &str = "state.json";
+const DOWNLOADS_FILE: &str = "downloads.json";
 const DELETED_DIR: &str = "deleted";
 const ICON_FILE: &str = "icon.png";
 
@@ -99,6 +101,29 @@ impl StateStore {
             Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
             _ => Ok(()),
         }
+    }
+
+    pub fn load_downloads(&self) -> DownloadList {
+        DownloadList::from_saved(&fs::read(self.base_dir.join(DOWNLOADS_FILE)).unwrap_or_default())
+    }
+
+    /// The addresses in it can hold secrets, so only its owner may read the file.
+    pub fn save_downloads(&self, downloads: &DownloadList) -> io::Result<()> {
+        fs::create_dir_all(&self.base_dir)?;
+        let raw = serde_json::to_vec_pretty(downloads)?;
+        let target = self.base_dir.join(DOWNLOADS_FILE);
+        let tmp = unique_temp_path(&target);
+        let saved = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut file| file.write_all(&raw))
+            .and_then(|()| fs::rename(&tmp, &target));
+        if saved.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        saved
     }
 
     fn icon_path(&self, service_id: &str) -> io::Result<PathBuf> {
@@ -298,6 +323,31 @@ mod tests {
             assert!(store.save_icon(id, b"one").is_err(), "{id}");
             assert!(store.read_icon(id).is_err() && store.remove_icon(id).is_err(), "{id}");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn downloads_are_saved_for_the_owner_only_and_apart_from_the_state() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(dir.join("new"));
+        assert_eq!(store.load_downloads(), DownloadList::default());
+
+        let raw = br#"[{"id":"00000000-0000-0000-0000-000000000001","service_id":"svc","name":"a.txt",
+            "status":"failed","reason":"No connection.","url":"https://example.com/a?key=1"}]"#;
+        let downloads = DownloadList::from_saved(raw);
+        assert_eq!(downloads.entries().len(), 1);
+        for _ in 0..2 {
+            store.save_downloads(&downloads).unwrap();
+            assert_eq!(store.load_downloads(), downloads);
+        }
+        let file = dir.join("new/downloads.json");
+        assert_eq!(dir_entries(&dir.join("new")), [dir.join("new/downloads.json")]);
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+
+        fs::write(&file, "{broken").unwrap();
+        assert_eq!(store.load_downloads(), DownloadList::default());
+        store.save_downloads(&downloads).unwrap();
+        assert_eq!(store.load_downloads(), downloads);
         let _ = fs::remove_dir_all(dir);
     }
 

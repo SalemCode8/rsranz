@@ -200,7 +200,7 @@ impl AppController {
         );
     }
 
-    fn session_bus(&self) -> Option<gio::DBusConnection> {
+    pub(super) fn session_bus(&self) -> Option<gio::DBusConnection> {
         self.window.application()?.dbus_connection()
     }
 

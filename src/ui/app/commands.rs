@@ -87,6 +87,7 @@ impl AppController {
         let enabled = !self.state.is_enabled(service_id);
         if self.state.set_service_enabled(service_id, enabled).is_ok() {
             if !enabled {
+                self.stop_downloads_of(service_id);
                 self.pool.hibernate(service_id);
             }
             self.save_and_render();
@@ -230,6 +231,7 @@ impl AppController {
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
             MagicBarAction::SetQuiet(choice) => ctrl.borrow_mut().set_quiet(choice),
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
+            MagicBarAction::OpenDownloads => ctrl.borrow_mut().open_downloads(),
             MagicBarAction::ToggleRail => {
                 AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);
             }
@@ -311,6 +313,7 @@ impl AppController {
                 let entry = ctrl.borrow().tab_bar.address_entry();
                 entry.grab_focus();
             }
+            ShellCommand::ToggleDownloads => ctrl.borrow_mut().toggle_downloads(),
             ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),
             ShellCommand::SwitchIndex(index) => {
                 let mut c = ctrl.borrow_mut();

@@ -356,6 +356,7 @@ fn build_item_icon(
         MagicBarAction::ToggleMute(_) => Icon::VolumeOff,
         MagicBarAction::ReloadService(_) => Icon::Reload,
         MagicBarAction::OpenSettings => Icon::Settings,
+        MagicBarAction::OpenDownloads => Icon::Download,
         MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,
         MagicBarAction::SetQuiet(_) => Icon::BellOff,
         MagicBarAction::ToggleTheme => {

@@ -34,6 +34,7 @@ pub enum Icon {
     Bell,
     BellOff,
     Inbox,
+    Download,
     Home,
     Briefcase,
     Code,
@@ -287,6 +288,15 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.line_to(14.2, 15.8);
             cr.line_to(16.0, 13.0);
             cr.line_to(20.5, 13.0);
+        }
+        Icon::Download => {
+            cr.move_to(12.0, 4.0);
+            cr.line_to(12.0, 15.0);
+            cr.move_to(7.5, 10.5);
+            cr.line_to(12.0, 15.0);
+            cr.line_to(16.5, 10.5);
+            cr.move_to(4.5, 20.0);
+            cr.line_to(19.5, 20.0);
         }
         Icon::Home => {
             cr.move_to(3.5, 10.5);

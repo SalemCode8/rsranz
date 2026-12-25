@@ -1,5 +1,6 @@
 pub mod badge;
 pub mod catalog;
+pub mod downloads;
 pub mod magic_bar;
 pub mod notification;
 pub mod quiet;

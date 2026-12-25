@@ -433,6 +433,7 @@ pub enum ShellCommand {
     PopoutActive,
     ReloadActive,
     ToggleRail,
+    ToggleDownloads,
     Zoom(ZoomStep),
     SwitchIndex(usize),
     Find,
@@ -528,7 +529,8 @@ pub fn is_safe_external_url(raw: &str) -> bool {
 }
 
 pub fn is_allowed_webview_uri(raw: &str) -> bool {
-    if raw == "about:blank" {
+    // Pages keep the files they make in these. WebKit opens no `data:` address as a page of its own.
+    if raw == "about:blank" || raw.starts_with("blob:") || raw.starts_with("data:") {
         return true;
     }
     is_safe_external_url(raw)
@@ -607,6 +609,16 @@ mod tests {
             normalize_service_url("file:///etc/passwd"),
             Err(DomainError::DisallowedScheme)
         );
+    }
+
+    #[test]
+    fn a_page_may_open_the_files_it_makes_but_no_local_ones() {
+        for uri in ["https://a.example/", "about:blank", "blob:https://a.example/1", "data:,x"] {
+            assert!(is_allowed_webview_uri(uri), "{uri}");
+        }
+        for uri in ["file:///etc/passwd", "javascript:1", "mailto:a@b.example", "x:blob:"] {
+            assert!(!is_allowed_webview_uri(uri), "{uri}");
+        }
     }
 
     #[test]

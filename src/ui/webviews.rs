@@ -11,7 +11,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use webkit2gtk::{
-    CookieManagerExt, CookiePersistentStorage, LoadEvent, NavigationPolicyDecision,
+    CookieManagerExt, CookiePersistentStorage, Download, DownloadExt, LoadEvent, NavigationPolicyDecision,
     NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt,
     UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
     UserStyleLevel, UserStyleSheet, WebContext, WebContextExt, WebView, WebViewExt,
@@ -37,6 +37,7 @@ const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
 
+type ContextHook = dyn Fn(&str, &WebContext);
 type ViewHook = dyn Fn(Option<&ServiceItem>, &WebView);
 type LinkHook = dyn Fn(&ViewId, &str, bool);
 type WindowHook = dyn Fn(&ViewId, &WebView) -> Option<WebView>;
@@ -54,6 +55,8 @@ pub struct WebViewCallbacks {
     pub on_favicon_changed: Rc<dyn Fn()>,
     pub on_popout_closed: Rc<dyn Fn(String)>,
     pub on_command: Rc<dyn Fn(ShellCommand)>,
+    /// Runs for every web context, with the id of its service or of the session of the tabs.
+    pub on_context_created: Rc<ContextHook>,
     /// Runs for every view of the app, before its first page load. The service is the one whose
     /// logins the view uses, if any.
     pub on_view_created: Rc<ViewHook>,
@@ -70,7 +73,7 @@ pub struct WebViewPool {
     callbacks: WebViewCallbacks,
     views: HashMap<String, WebView>,
     pages: HashMap<String, pages::Page>,
-    /// Views with the same logins must share a context.
+    /// Views with the same logins must share a context, and with a download that still runs.
     contexts: HashMap<String, glib::WeakRef<WebContext>>,
     popouts: HashMap<String, gtk::Window>,
     favicons: HashMap<String, cairo::Surface>,
@@ -167,8 +170,20 @@ impl WebViewPool {
 
         let context = WebContext::with_website_data_manager(&data_manager);
         context.set_favicon_database_directory(Some(paths.favicon_dir.to_string_lossy().as_ref()));
+        (self.callbacks.on_context_created)(session_id, &context);
         self.contexts.insert(session_id.to_string(), context.downgrade());
         context
+    }
+
+    /// Downloads with the session of the tabs, which needs no open tab.
+    pub fn download_for_tabs(&mut self, url: &str) -> Option<Download> {
+        let context = self.session_context(TABS_SESSION);
+        let download = context.download_uri(url)?;
+        // The session must not end before the download has.
+        download.connect_finished(move |_| {
+            let _ = &context;
+        });
+        Some(download)
     }
 
     /// Every WebView of the app is made here. `service` is the one whose logins it uses. A view with
@@ -642,6 +657,7 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
         (Some('b'), false) => Some(ShellCommand::ToggleRail),
         (Some('f'), false) => Some(ShellCommand::Find),
         (Some('t'), false) => Some(ShellCommand::NewTab),
+        (Some('j'), false) => Some(ShellCommand::ToggleDownloads),
         (Some('+' | '='), _) => Some(ShellCommand::Zoom(ZoomStep::In)),
         (Some('-'), _) => Some(ShellCommand::Zoom(ZoomStep::Out)),
         (Some('0'), _) => Some(ShellCommand::Zoom(ZoomStep::Reset)),
