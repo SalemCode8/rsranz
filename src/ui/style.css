@@ -190,6 +190,12 @@ window {
   color: #0f172a;
 }
 
+.rail-search-btn.is-active {
+  background-color: #0066e6;
+  border-color: #0052bd;
+  color: #ffffff;
+}
+
 /* Header Strip (secondary chrome tier, no browser URL bar) */
 .header-strip {
   background-color: #cfd8e4;
@@ -405,6 +411,10 @@ popover {
   padding: 4px 8px 6px 8px;
 }
 
+.popover-note {
+  padding: 0 8px 6px 8px;
+}
+
 .popover-row {
   background-color: transparent;
   background-image: none;
@@ -416,6 +426,10 @@ popover {
 
 .popover-row:hover {
   background-color: #dce3ec;
+}
+
+.popover-row:disabled {
+  opacity: 0.45;
 }
 
 .popover-row.is-active {
@@ -719,6 +733,12 @@ window.theme-dark,
   background-color: #2b3547;
   border-color: #5b6d8c;
   color: #f1f5f9;
+}
+
+.theme-dark .rail-search-btn.is-active {
+  background-color: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
 }
 
 .theme-dark .header-strip {

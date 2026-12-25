@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use super::quiet::QuietChoice;
 use super::types::{hostname_of, normalize_service_url, AppState, ServiceRuntime, ThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub enum MagicBarAction {
     ToggleMute(String),
     ReloadService(String),
     ToggleTheme,
+    SetQuiet(QuietChoice),
     OpenSettings,
 }
 
@@ -399,6 +401,38 @@ pub fn build_magic_bar_items(
             action: MagicBarAction::OpenSettings,
         },
     ];
+
+    let quiet_choices: &[QuietChoice] = if state.settings.do_not_disturb {
+        &[QuietChoice::Off]
+    } else {
+        &QuietChoice::ON
+    };
+    for &choice in quiet_choices {
+        action_items.push(MagicBarItem {
+            id: format!("act:quiet:{choice:?}"),
+            group: MagicBarGroup::Actions,
+            title: match choice {
+                QuietChoice::Off => "Turn off do not disturb".to_string(),
+                _ => format!("Do not disturb {}", choice.label().to_lowercase()),
+            },
+            subtitle: match choice {
+                QuietChoice::Off => "Allow sound and notifications again".to_string(),
+                _ => "Silence the sound and notifications of every service".to_string(),
+            },
+            keywords: vec![
+                "dnd".to_string(),
+                "quiet".to_string(),
+                "mute all".to_string(),
+                "pause notifications".to_string(),
+            ],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: None,
+            status_tag: None,
+            action: MagicBarAction::SetQuiet(choice),
+        });
+    }
 
     if let Some(active) = active_svc {
         let is_popped = state.is_popped_out(&active.id);
@@ -916,6 +950,27 @@ mod tests {
         let unsafe_js =
             build_magic_bar_items(&state, &HashMap::new(), &[], "javascript:alert(1)");
         assert!(!unsafe_js.items.iter().any(|i| i.id == "act:quick-add-url"));
+    }
+
+    #[test]
+    fn do_not_disturb_offers_its_durations_or_the_way_out() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let offered = |state: &AppState| -> Vec<(String, MagicBarAction)> {
+            build_magic_bar_items(state, &HashMap::new(), &[], ">do not disturb")
+                .items
+                .into_iter()
+                .filter(|item| matches!(item.action, MagicBarAction::SetQuiet(_)))
+                .map(|item| (item.title, item.action))
+                .collect()
+        };
+        let choices = offered(&state);
+        assert_eq!(choices.len(), QuietChoice::ON.len());
+        let half_hour = MagicBarAction::SetQuiet(QuietChoice::HalfHour);
+        assert!(choices.contains(&("Do not disturb for 30 minutes".to_string(), half_hour)));
+
+        state.settings.do_not_disturb = true;
+        let off = MagicBarAction::SetQuiet(QuietChoice::Off);
+        assert_eq!(offered(&state), [("Turn off do not disturb".to_string(), off)]);
     }
 
     #[test]

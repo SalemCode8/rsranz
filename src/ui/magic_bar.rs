@@ -10,6 +10,7 @@ use gtk::prelude::*;
 use crate::domain::magic_bar::{
     build_magic_bar_items, MagicBarAction, MagicBarItem, MagicBarMode,
 };
+use crate::domain::quiet::QuietChoice;
 use crate::domain::types::{AppState, ServiceRuntime, ThemeMode, Workspace};
 use crate::ui::favicon::{apply_inline_css, build_color_dot, build_favicon_area, sanitize_css_color};
 use crate::ui::icons::{build_icon, build_workspace_badge, Icon};
@@ -354,6 +355,8 @@ fn build_item_icon(
         MagicBarAction::ToggleMute(_) => Icon::VolumeOff,
         MagicBarAction::ReloadService(_) => Icon::Reload,
         MagicBarAction::OpenSettings => Icon::Settings,
+        MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,
+        MagicBarAction::SetQuiet(_) => Icon::BellOff,
         MagicBarAction::ToggleTheme => {
             if is_dark {
                 Icon::Sun

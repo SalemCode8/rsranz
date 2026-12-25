@@ -116,6 +116,7 @@ impl AppController {
             unread: badge.direct,
             indirect: badge.indirect,
             window_visible: is_on_screen(&self.window),
+            do_not_disturb: self.state.settings.do_not_disturb,
             workspaces: workspaces
                 .map(|workspace| TrayWorkspace {
                     id: workspace.id.clone(),
@@ -149,6 +150,7 @@ impl AppController {
                 }
                 show_window(&window);
             }
+            TrayEvent::ToggleDoNotDisturb => ctrl.borrow_mut().toggle_quiet(),
             TrayEvent::Quit => {
                 {
                     let mut c = ctrl.borrow_mut();

@@ -237,6 +237,12 @@ fn fill_menu(menu: &gtk::Menu, snapshot: &TraySnapshot, queue: &Arc<Queue>) {
     switch.set_submenu(Some(&choices));
     menu.append(&switch);
 
+    let quiet = gtk::CheckMenuItem::with_label("Do not disturb");
+    quiet.set_active(snapshot.do_not_disturb);
+    let on_quiet = emit(TrayEvent::ToggleDoNotDisturb);
+    quiet.connect_activate(move |_| on_quiet());
+    menu.append(&quiet);
+
     menu.append(&gtk::SeparatorMenuItem::new());
 
     let quit = gtk::MenuItem::with_label("Quit");

@@ -24,6 +24,9 @@ pub enum Icon {
     Layers,
     ChevronDown,
     VolumeOff,
+    Bell,
+    BellOff,
+    Inbox,
     Home,
     Briefcase,
     Code,
@@ -221,6 +224,30 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.line_to(21.0, 14.0);
             cr.move_to(21.0, 9.5);
             cr.line_to(16.5, 14.0);
+        }
+        Icon::Bell | Icon::BellOff => {
+            cr.move_to(5.0, 17.0);
+            cr.line_to(19.0, 17.0);
+            cr.curve_to(17.4, 15.4, 17.0, 13.8, 17.0, 10.5);
+            cr.curve_to(17.0, 6.8, 14.9, 4.5, 12.0, 4.5);
+            cr.curve_to(9.1, 4.5, 7.0, 6.8, 7.0, 10.5);
+            cr.curve_to(7.0, 13.8, 6.6, 15.4, 5.0, 17.0);
+            cr.close_path();
+            cr.move_to(10.0, 20.2);
+            cr.curve_to(11.0, 21.2, 13.0, 21.2, 14.0, 20.2);
+            if icon == Icon::BellOff {
+                cr.move_to(3.5, 3.5);
+                cr.line_to(20.5, 20.5);
+            }
+        }
+        Icon::Inbox => {
+            rounded_rect(cr, 3.5, 4.5, 17.0, 15.0, 2.5);
+            cr.move_to(3.5, 13.0);
+            cr.line_to(8.0, 13.0);
+            cr.line_to(9.8, 15.8);
+            cr.line_to(14.2, 15.8);
+            cr.line_to(16.0, 13.0);
+            cr.line_to(20.5, 13.0);
         }
         Icon::Home => {
             cr.move_to(3.5, 10.5);
