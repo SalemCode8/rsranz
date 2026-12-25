@@ -190,6 +190,9 @@ impl AppController {
             }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
+            MagicBarAction::ToggleRail => {
+                AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);
+            }
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();
                 c.state.toggle_theme();
@@ -242,6 +245,12 @@ impl AppController {
                 if let Some(ref id) = c.state.active_service_id {
                     c.pool.reload(id);
                 }
+            }
+            ShellCommand::ToggleRail => {
+                let mut c = ctrl.borrow_mut();
+                c.state.settings.rail_collapsed = !c.state.settings.rail_collapsed;
+                c.persist();
+                c.relayout();
             }
             ShellCommand::SwitchIndex(index) => {
                 let mut c = ctrl.borrow_mut();

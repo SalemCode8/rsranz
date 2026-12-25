@@ -409,6 +409,7 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
         (Some('\\'), false) => Some(ShellCommand::ToggleSplit),
         (Some('o'), true) => Some(ShellCommand::PopoutActive),
         (Some('r'), false) => Some(ShellCommand::ReloadActive),
+        (Some('b'), false) => Some(ShellCommand::ToggleRail),
         (Some(digit @ '1'..='9'), false) => {
             Some(ShellCommand::SwitchIndex((digit as u8 - b'1') as usize))
         }

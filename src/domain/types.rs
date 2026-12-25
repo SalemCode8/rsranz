@@ -113,6 +113,13 @@ pub struct RailSeparator {
     pub position: usize,
 }
 
+/// One item of the rail, by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RailEntry {
+    Service(String),
+    Separator(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SplitState {
     pub enabled: bool,
@@ -258,6 +265,7 @@ pub enum ShellCommand {
     ToggleSplit,
     PopoutActive,
     ReloadActive,
+    ToggleRail,
     SwitchIndex(usize),
 }
 

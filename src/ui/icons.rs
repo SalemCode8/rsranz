@@ -12,6 +12,8 @@ pub enum Icon {
     Moon,
     Sun,
     Settings,
+    RailLeft,
+    RailRight,
     Split,
     ExitSplit,
     Swap,
@@ -105,6 +107,12 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
                 }
             }
             cr.close_path();
+        }
+        Icon::RailLeft | Icon::RailRight => {
+            rounded_rect(cr, 3.0, 4.0, 18.0, 16.0, 2.5);
+            let x = if icon == Icon::RailLeft { 9.0 } else { 15.0 };
+            cr.move_to(x, 4.0);
+            cr.line_to(x, 20.0);
         }
         Icon::Split => {
             rounded_rect(cr, 3.0, 4.0, 18.0, 16.0, 2.5);
