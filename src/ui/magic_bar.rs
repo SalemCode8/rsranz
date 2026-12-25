@@ -349,6 +349,7 @@ fn build_item_icon(
         MagicBarAction::DisableSplit => Icon::ExitSplit,
         MagicBarAction::SwapSplit => Icon::Swap,
         MagicBarAction::PopoutService(_) | MagicBarAction::FocusPopout(_) => Icon::PopOut,
+        MagicBarAction::ToggleMiniWindow(_) => Icon::MiniWindow,
         MagicBarAction::BringBackService(_) => Icon::BringBack,
         MagicBarAction::HibernateService(_) | MagicBarAction::HibernateInactive => Icon::Hibernate,
         MagicBarAction::WakeService(_) => Icon::Wake,

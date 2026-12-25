@@ -5,14 +5,16 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use super::AppController;
-use crate::domain::types::{AppSettings, RailEntry, RailSeparator, ThemeMode, Workspace};
+use crate::domain::types::{
+    AppSettings, RailEntry, RailSeparator, ServiceItem, ThemeMode, Workspace,
+};
 use crate::ui::favicon::{apply_inline_css, build_favicon_area, sanitize_css_color};
 use crate::ui::icons::{
     build_colored_icon, build_icon, build_workspace_badge, icon_row_button, workspace_icon, Icon,
 };
 
 /// Opens the menu on a right click, the Menu key and Shift+F10.
-fn connect_context_menu(button: &gtk::Button, open: impl Fn(&gtk::Button) + 'static) {
+pub(super) fn connect_context_menu(button: &gtk::Button, open: impl Fn(&gtk::Button) + 'static) {
     let open = Rc::new(open);
     {
         let open = Rc::clone(&open);
@@ -203,6 +205,27 @@ impl AppController {
         self.workspace_btn_box.show_all();
     }
 
+    pub(super) fn tile_tooltip(&self, service: &ServiceItem) -> String {
+        let mut tooltip = service.name.clone();
+        if !service.options.enabled {
+            tooltip.push_str(" (disabled)");
+        }
+        if self.state.is_hibernated(&service.id) {
+            tooltip.push_str(" (hibernated)");
+        }
+        if self.state.is_popped_out(&service.id) {
+            tooltip.push_str(" (detached)");
+        }
+        let activity = self.activity(&service.id);
+        if activity.is_capturing() {
+            tooltip.push_str(&format!("\nUses your {}", activity.captured()));
+        }
+        if activity.asking {
+            tooltip.push_str("\nWaits for your answer");
+        }
+        tooltip
+    }
+
     pub(super) fn render_rail(&mut self) {
         self.rail_outdated = self.rail_drag.is_some() || self.rail_pressed.get();
         if self.rail_outdated {
@@ -295,18 +318,6 @@ impl AppController {
                 tile.style_context().add_class("is-disabled");
             }
 
-            let mut tooltip = service.name.clone();
-            if !service.options.enabled {
-                tooltip.push_str(" (disabled)");
-            }
-            if is_hibernated {
-                tooltip.push_str(" (hibernated)");
-            }
-            if is_popped {
-                tooltip.push_str(" (detached)");
-            }
-            tile.set_tooltip_text(Some(&tooltip));
-
             if let Some(surface) = self.pool.favicon_for(&service.id) {
                 let size = if compact_tiles { 18 } else { 24 };
                 tile.add(&build_favicon_area(surface, size));
@@ -328,10 +339,10 @@ impl AppController {
                 tile.connect_clicked(move |_| {
                     let mut c = ctrl.borrow_mut();
                     let _ = c.state.activate_service(&svc_id);
+                    c.save_and_render();
                     if c.state.is_popped_out(&svc_id) {
                         c.pool.focus_popout(&svc_id);
                     }
-                    c.save_and_render();
                 });
             }
 
@@ -388,6 +399,7 @@ impl AppController {
                 overlay.set_overlay_pass_through(&tag, true);
             }
 
+            self.mark_tile(&overlay, &service);
             slot.pack_start(&overlay, true, true, 0);
             self.services_box.pack_start(&slot, false, false, 0);
         }

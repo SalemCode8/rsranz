@@ -9,8 +9,10 @@ use crate::ui::icons::{build_colored_icon, build_icon, icon_button, workspace_ic
 
 impl AppController {
     pub(super) fn render_header(&mut self) {
-        for child in self.header_box.children() {
-            self.header_box.remove(&child);
+        for side in [&self.header_box, &self.header_actions] {
+            for child in side.children() {
+                side.remove(&child);
+            }
         }
         let Some(ctrl) = self.self_rc() else {
             return;
@@ -36,7 +38,7 @@ impl AppController {
             });
         }
         if rail_on_right {
-            self.header_box.pack_end(&rail_btn, false, false, 0);
+            self.header_actions.pack_end(&rail_btn, false, false, 0);
         } else {
             self.header_box.pack_start(&rail_btn, false, false, 0);
         }
@@ -140,7 +142,7 @@ impl AppController {
                     AppController::open_edit_service_modal(&ctrl, svc_clone.clone());
                 });
             }
-            self.header_box.pack_end(&edit_btn, false, false, 0);
+            self.header_actions.pack_end(&edit_btn, false, false, 0);
 
             let reload_btn = icon_button(Icon::Reload, 14, None, Some("Reload (Ctrl+R)"));
             reload_btn.style_context().add_class("pill-btn");
@@ -153,7 +155,7 @@ impl AppController {
                     ctrl.borrow().pool.reload(&svc_id);
                 });
             }
-            self.header_box.pack_end(&reload_btn, false, false, 0);
+            self.header_actions.pack_end(&reload_btn, false, false, 0);
 
             let hibernate_btn = icon_button(
                 if is_hibernated {
@@ -184,7 +186,7 @@ impl AppController {
                     c.save_and_render();
                 });
             }
-            self.header_box.pack_end(&hibernate_btn, false, false, 0);
+            self.header_actions.pack_end(&hibernate_btn, false, false, 0);
 
             let popout_btn = icon_button(
                 if is_popped {
@@ -215,7 +217,29 @@ impl AppController {
                     c.save_and_render();
                 });
             }
-            self.header_box.pack_end(&popout_btn, false, false, 0);
+            self.header_actions.pack_end(&popout_btn, false, false, 0);
+
+            let is_mini = self.state.is_in_mini_window(&service.id);
+            let tooltip = if is_mini {
+                "Bring back from the mini window"
+            } else {
+                "Open in a mini window that stays on top"
+            };
+            let mini_btn = icon_button(Icon::MiniWindow, 14, None, Some(tooltip));
+            mini_btn.style_context().add_class("pill-btn");
+            mini_btn.style_context().add_class("is-icon");
+            mini_btn.set_sensitive(enabled);
+            if is_mini {
+                mini_btn.style_context().add_class("is-active");
+            }
+            {
+                let ctrl = Rc::clone(&ctrl);
+                let svc_id = service.id.clone();
+                mini_btn.connect_clicked(move |_| {
+                    ctrl.borrow_mut().toggle_mini_window(&svc_id);
+                });
+            }
+            self.header_actions.pack_end(&mini_btn, false, false, 0);
 
             let split_candidates: Vec<ServiceItem> = self
                 .state
@@ -302,7 +326,7 @@ impl AppController {
                     pop.popup();
                 });
             }
-            self.header_box.pack_end(&split_btn, false, false, 0);
+            self.header_actions.pack_end(&split_btn, false, false, 0);
         }
 
         let search_btn = gtk::Button::new();
@@ -323,8 +347,9 @@ impl AppController {
                 AppController::toggle_magic_bar(&ctrl);
             });
         }
-        self.header_box.pack_end(&search_btn, false, false, 0);
+        self.header_actions.pack_end(&search_btn, false, false, 0);
 
         self.header_box.show_all();
+        self.header_actions.show_all();
     }
 }

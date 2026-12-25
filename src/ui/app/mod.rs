@@ -1,7 +1,10 @@
+mod activity;
 mod commands;
 mod header;
+mod mini_window;
 mod modals;
 mod notifications;
+mod permissions;
 mod quiet;
 mod rail;
 mod rail_drag;
@@ -53,12 +56,17 @@ pub struct AppController {
     unread_btn: gtk::Button,
     quiet_btn: gtk::Button,
     header_box: gtk::Box,
+    header_actions: gtk::Box,
+    status_box: gtk::Box,
+    status_shown: Vec<activity::Status>,
     stage_box: gtk::Box,
     pool: WebViewPool,
+    pages: activity::Pages,
     magic_bar_win: Option<gtk::Window>,
     self_ref: Option<Rc<RefCell<AppController>>>,
     tray: Option<Tray>,
     last_active_service: Option<String>,
+    last_on_stage: Vec<String>,
     // Size and state the window was last seen with; the size is the one it has unmaximized.
     seen_geometry: Option<WindowGeometry>,
     loading_in_background: bool,
@@ -185,7 +193,17 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     main_col.set_hexpand(true);
     let header_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_box.style_context().add_class("header-strip");
-    main_col.pack_start(&header_box, false, false, 0);
+    let status_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status_box.style_context().add_class("header-strip");
+    status_box.set_no_show_all(true);
+    let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    header_row.pack_start(&header_box, true, true, 0);
+    header_row.pack_start(&status_box, false, false, 0);
+    // The buttons keep their place when the status changes.
+    let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header_actions.style_context().add_class("header-strip");
+    header_row.pack_start(&header_actions, false, false, 0);
+    main_col.pack_start(&header_row, false, false, 0);
 
     let stage_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     stage_box.set_hexpand(true);
@@ -246,9 +264,9 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         on_view_created: {
             let holder = Rc::clone(&weak_holder);
             Rc::new(move |service, view| {
-                if let Some(ctrl) = holder.borrow().as_ref() {
-                    notifications::connect_view(ctrl, service, view);
-                }
+                let ctrl = holder.borrow().clone().unwrap_or_default();
+                notifications::connect_view(&ctrl, service, view);
+                permissions::attach(&ctrl, view, &service.id, Some(&service.id))
             })
         },
     };
@@ -274,12 +292,17 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         unread_btn,
         quiet_btn,
         header_box,
+        header_actions,
+        status_box,
+        status_shown: Vec::new(),
         stage_box,
         pool,
+        pages: Default::default(),
         magic_bar_win: None,
         self_ref: None,
         tray: None,
         last_active_service,
+        last_on_stage: Vec::new(),
         seen_geometry: None,
         loading_in_background: false,
         notifications: Default::default(),
@@ -474,6 +497,7 @@ impl AppController {
 
     fn save_and_render(&mut self) {
         self.track_active_change();
+        self.follow_call();
         self.persist();
         self.render_all();
     }
@@ -499,6 +523,7 @@ impl AppController {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(is_dark);
         }
+        self.pool.set_dark(is_dark);
     }
 
     fn sync_layout(&self) {
@@ -517,6 +542,7 @@ impl AppController {
         self.render_workspace_switcher();
         self.render_rail();
         self.render_header();
+        self.render_status();
     }
 
     fn render_all(&mut self) {
@@ -524,6 +550,7 @@ impl AppController {
         self.render_workspace_switcher();
         self.render_rail();
         self.render_header();
+        self.render_status();
         self.render_stage();
         self.load_in_background();
     }

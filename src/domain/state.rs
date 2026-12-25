@@ -73,6 +73,7 @@ impl AppState {
             active_service_id: None,
             split: SplitState::default(),
             popped_out_ids: Vec::new(),
+            mini_window: None,
             hibernated_ids: Vec::new(),
             theme: ThemeMode::default(),
             window: WindowGeometry::default(),
@@ -254,8 +255,9 @@ impl AppState {
         self.separators.retain(|s| s.id != separator_id);
     }
 
+    /// Whether the page is in a window of its own, of either size.
     pub fn is_popped_out(&self, service_id: &str) -> bool {
-        self.popped_out_ids.iter().any(|id| id == service_id)
+        self.popped_out_ids.iter().any(|id| id == service_id) || self.is_in_mini_window(service_id)
     }
 
     pub fn is_hibernated(&self, service_id: &str) -> bool {
@@ -508,7 +510,7 @@ impl AppState {
         entries.retain(|e| !matches!(e, RailEntry::Service(id) if id == service_id));
         self.services.remove(pos);
         self.set_rail_entries(&workspace_id, &entries);
-        remove_id(&mut self.popped_out_ids, service_id);
+        self.bring_back_service(service_id);
         remove_id(&mut self.hibernated_ids, service_id);
         if self.active_service_id.as_deref() == Some(service_id) {
             self.active_service_id =
@@ -654,7 +656,7 @@ impl AppState {
             .ok_or(DomainError::ServiceNotFound)?;
         service.options.enabled = enabled;
         if !enabled {
-            remove_id(&mut self.popped_out_ids, service_id);
+            self.bring_back_service(service_id);
             remove_id(&mut self.hibernated_ids, service_id);
             if self.split_involves(service_id) {
                 self.disable_split();
@@ -673,6 +675,7 @@ impl AppState {
 
     pub fn popout_service(&mut self, service_id: &str) -> Result<(), DomainError> {
         self.require_enabled(service_id)?;
+        self.bring_back_service(service_id);
         push_unique(&mut self.popped_out_ids, service_id);
         remove_id(&mut self.hibernated_ids, service_id);
         if self.split_involves(service_id) {
@@ -682,13 +685,14 @@ impl AppState {
     }
 
     pub fn bring_back_service(&mut self, service_id: &str) {
+        self.mini_window.take_if(|mini| mini.service_id == service_id);
         remove_id(&mut self.popped_out_ids, service_id);
     }
 
     pub fn hibernate_service(&mut self, service_id: &str) -> Result<(), DomainError> {
         self.require_enabled(service_id)?;
         push_unique(&mut self.hibernated_ids, service_id);
-        remove_id(&mut self.popped_out_ids, service_id);
+        self.bring_back_service(service_id);
         if self.split_involves(service_id) {
             self.disable_split();
         }
@@ -928,6 +932,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
             ..raw.split
         },
         popped_out_ids,
+        mini_window: None,
         hibernated_ids,
         theme: raw.theme,
         window: WindowGeometry {

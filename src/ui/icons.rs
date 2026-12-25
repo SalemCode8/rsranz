@@ -27,6 +27,12 @@ pub enum Icon {
     ChevronDown,
     Power,
     VolumeOff,
+    VolumeOn,
+    Camera,
+    Microphone,
+    Screen,
+    MiniWindow,
+    Close,
     Bell,
     BellOff,
     Inbox,
@@ -227,7 +233,7 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.line_to(12.0, 15.0);
             cr.line_to(18.0, 9.0);
         }
-        Icon::VolumeOff => {
+        Icon::VolumeOff | Icon::VolumeOn => {
             cr.move_to(4.0, 9.5);
             cr.line_to(8.0, 9.5);
             cr.line_to(13.0, 5.5);
@@ -235,10 +241,46 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.line_to(8.0, 14.5);
             cr.line_to(4.0, 14.5);
             cr.close_path();
-            cr.move_to(16.5, 9.5);
-            cr.line_to(21.0, 14.0);
-            cr.move_to(21.0, 9.5);
-            cr.line_to(16.5, 14.0);
+            if icon == Icon::VolumeOff {
+                cr.move_to(16.5, 9.5);
+                cr.line_to(21.0, 14.0);
+                cr.move_to(21.0, 9.5);
+                cr.line_to(16.5, 14.0);
+            } else {
+                cr.new_sub_path();
+                cr.arc(13.0, 12.0, 4.0, -0.28 * PI, 0.28 * PI);
+                cr.new_sub_path();
+                cr.arc(13.0, 12.0, 8.0, -0.28 * PI, 0.28 * PI);
+            }
+        }
+        Icon::Camera => {
+            rounded_rect(cr, 2.5, 6.0, 13.0, 12.0, 2.5);
+            cr.move_to(15.5, 11.0);
+            cr.line_to(21.5, 7.5);
+            cr.line_to(21.5, 16.5);
+            cr.line_to(15.5, 13.0);
+        }
+        Icon::Microphone => {
+            rounded_rect(cr, 9.0, 3.0, 6.0, 11.0, 3.0);
+            cr.move_to(5.5, 11.0);
+            cr.curve_to(5.5, 19.5, 18.5, 19.5, 18.5, 11.0);
+            cr.move_to(12.0, 17.5);
+            cr.line_to(12.0, 21.0);
+        }
+        Icon::Screen => {
+            rounded_rect(cr, 3.0, 4.5, 18.0, 12.0, 2.0);
+            cr.move_to(8.5, 20.5);
+            cr.line_to(15.5, 20.5);
+        }
+        Icon::MiniWindow => {
+            rounded_rect(cr, 3.0, 4.0, 18.0, 16.0, 2.5);
+            rounded_rect(cr, 12.0, 12.0, 6.0, 5.0, 1.0);
+        }
+        Icon::Close => {
+            cr.move_to(6.0, 6.0);
+            cr.line_to(18.0, 18.0);
+            cr.move_to(18.0, 6.0);
+            cr.line_to(6.0, 18.0);
         }
         Icon::Bell | Icon::BellOff => {
             cr.move_to(5.0, 17.0);

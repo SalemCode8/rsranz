@@ -1,7 +1,9 @@
 pub mod badge;
 pub mod catalog;
 pub mod magic_bar;
+pub mod mini_window;
 pub mod notification;
+pub mod permissions;
 pub mod quiet;
 pub mod state;
 pub mod types;

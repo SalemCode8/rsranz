@@ -1,10 +1,15 @@
 use std::ffi::{c_char, c_int, c_void, CStr};
 
 use gtk::prelude::*;
+use webkit2gtk::{
+    PermissionRequest, ResponsePolicyDecision, SettingsExt, UserMediaPermissionRequest,
+};
+
+use super::media::can_call;
 
 const WORKER_NOTIFICATIONS: &CStr = c"NotificationEvent";
 
-// The bindings have no wrapper for these, which WebKitGTK has since 2.42.
+// The bindings have no wrapper for these, which WebKitGTK has since 2.42 or longer.
 #[link(name = "webkit2gtk-4.1")]
 extern "C" {
     fn webkit_settings_get_all_features() -> *mut c_void;
@@ -13,6 +18,8 @@ extern "C" {
     fn webkit_feature_list_get(list: *mut c_void, index: usize) -> *mut c_void;
     fn webkit_feature_list_unref(list: *mut c_void);
     fn webkit_feature_get_identifier(feature: *mut c_void) -> *const c_char;
+    fn webkit_user_media_permission_is_for_display_device(request: *mut c_void) -> c_int;
+    fn webkit_response_policy_decision_is_main_frame_main_resource(decision: *mut c_void) -> c_int;
 }
 
 /// Settings for a new view. WebKit sends the notifications of service workers to the desktop by
@@ -32,5 +39,24 @@ pub fn settings_without_worker_notifications() -> webkit2gtk::Settings {
         }
         webkit_feature_list_unref(features);
     }
+    // A page that finds no calls says so. One that finds calls which fail does not.
+    settings.set_enable_webrtc(can_call());
     settings
+}
+
+pub fn is_for_screen(request: &UserMediaPermissionRequest) -> bool {
+    // SAFETY: `request` is a live WebKitUserMediaPermissionRequest.
+    unsafe { webkit_user_media_permission_is_for_display_device(request.as_ptr().cast()) != 0 }
+}
+
+pub fn is_for_clipboard(request: &PermissionRequest) -> bool {
+    request.type_().name() == "WebKitClipboardPermissionRequest"
+}
+
+/// Whether the document is the page itself and not one that is embedded in it.
+pub fn is_main_document(decision: &ResponsePolicyDecision) -> bool {
+    // SAFETY: `decision` is a live WebKitResponsePolicyDecision.
+    unsafe {
+        webkit_response_policy_decision_is_main_frame_main_resource(decision.as_ptr().cast()) != 0
+    }
 }

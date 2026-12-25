@@ -6,8 +6,9 @@ use gtk::cairo;
 use gtk::prelude::*;
 
 use crate::domain::catalog::SERVICE_CATALOG;
+use crate::domain::permissions::kind_label;
 use crate::domain::types::{
-    derive_initials, normalize_service_url, ServiceItem, ServiceOptions, Workspace,
+    derive_initials, normalize_service_url, ServiceItem, ServiceOptions, SitePermission, Workspace,
     WORKSPACE_COLORS, WORKSPACE_ICONS,
 };
 use crate::ui::favicon::{
@@ -178,6 +179,47 @@ fn note(text: &str) -> gtk::Label {
     label
 }
 
+/// Lists the saved answers for what sites may use, each with a button that removes it from `kept`.
+fn build_permission_list(kept: &Rc<RefCell<Vec<SitePermission>>>) -> gtk::Box {
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    let title = gtk::Label::new(Some("Site permissions"));
+    title.set_halign(gtk::Align::Start);
+    title.style_context().add_class("field-label");
+    list.pack_start(&title, false, false, 0);
+    let empty = note("Nothing saved. Sites ask before they use your camera, location or clipboard.");
+    empty.set_no_show_all(true);
+    empty.set_visible(kept.borrow().is_empty());
+    list.pack_start(&empty, false, false, 0);
+
+    for permission in kept.borrow().iter() {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let answer = if permission.allowed { "allowed" } else { "blocked" };
+        let what = format!("{} {answer}", kind_label(permission.kind));
+        let text = gtk::Label::new(Some(&format!("{what} for {}", permission.origin)));
+        text.set_xalign(0.0);
+        text.set_line_wrap(true);
+        text.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        text.set_max_width_chars(46);
+        row.pack_start(&text, true, true, 0);
+        let remove = gtk::Button::with_label("Remove");
+        remove.set_tooltip_text(Some("Forget this answer and ask again"));
+        remove.set_valign(gtk::Align::Center);
+        remove.style_context().add_class("btn-secondary");
+        let (kept, permission) = (Rc::clone(kept), permission.clone());
+        let (row_weak, empty) = (row.downgrade(), empty.clone());
+        remove.connect_clicked(move |_| {
+            kept.borrow_mut().retain(|p| *p != permission);
+            if let Some(row) = row_weak.upgrade() {
+                row.hide();
+            }
+            empty.set_visible(kept.borrow().is_empty());
+        });
+        row.pack_end(&remove, false, false, 0);
+        list.pack_start(&row, false, false, 0);
+    }
+    list
+}
+
 /// The second tab of the edit dialog.
 struct OptionFields {
     page: gtk::Box,
@@ -189,6 +231,7 @@ struct OptionFields {
     user_agent: gtk::Entry,
     custom_css: gtk::TextView,
     custom_js: gtk::TextView,
+    permissions: Rc<RefCell<Vec<SitePermission>>>,
 }
 
 impl OptionFields {
@@ -227,6 +270,9 @@ impl OptionFields {
             options.show_activity_dot,
         );
         page.pack_start(&checks, false, false, 0);
+
+        let permissions = Rc::new(RefCell::new(options.permissions.clone()));
+        page.pack_start(&build_permission_list(&permissions), false, false, 0);
 
         let user_agent = gtk::Entry::new();
         user_agent.set_placeholder_text(Some("Default"));
@@ -277,6 +323,7 @@ impl OptionFields {
             user_agent,
             custom_css,
             custom_js,
+            permissions,
         }
     }
 
@@ -296,6 +343,7 @@ impl OptionFields {
             user_agent: self.user_agent.text().to_string(),
             custom_css: code(&self.custom_css),
             custom_js: code(&self.custom_js),
+            permissions: self.permissions.borrow().clone(),
             ..ServiceOptions::default()
         }
         .sanitized()

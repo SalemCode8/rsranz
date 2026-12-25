@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod diagnostics;
+pub mod media;
 pub mod tray;
 pub mod uri;
 pub mod webkit_features;
