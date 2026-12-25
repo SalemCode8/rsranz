@@ -50,6 +50,7 @@ pub enum MagicBarAction {
     SetQuiet(QuietChoice),
     OpenSettings,
     ToggleRail,
+    NewTab,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -353,6 +354,19 @@ pub fn build_magic_bar_items(
             },
         },
         MagicBarItem {
+            id: "act:new-tab".to_string(),
+            group: MagicBarGroup::Actions,
+            title: "New tab".to_string(),
+            subtitle: "Open an address or search the web".to_string(),
+            keywords: vec!["browser".to_string(), "page".to_string(), "website".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: Some("Ctrl+T".to_string()),
+            status_tag: None,
+            action: MagicBarAction::NewTab,
+        },
+        MagicBarItem {
             id: "act:new-workspace".to_string(),
             group: MagicBarGroup::Actions,
             title: "New workspace".to_string(),
@@ -410,12 +424,13 @@ pub fn build_magic_bar_items(
             id: "act:settings".to_string(),
             group: MagicBarGroup::Actions,
             title: "Settings".to_string(),
-            subtitle: "Startup options, diagnostics and storage".to_string(),
+            subtitle: "Startup options, links, diagnostics and storage".to_string(),
             keywords: vec![
                 "preferences".to_string(),
                 "launch at login".to_string(),
                 "start minimized".to_string(),
                 "clear cache".to_string(),
+                "search engine".to_string(),
             ],
             badge: None,
             dot_color: None,

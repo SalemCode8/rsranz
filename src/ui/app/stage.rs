@@ -1,14 +1,22 @@
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
 
 use super::AppController;
+use crate::domain::types::ServiceItem;
 use crate::ui::icons::{build_icon, icon_button, workspace_icon, Icon};
 use crate::ui::webviews::WebViewPool;
 
 impl AppController {
-    pub(super) fn render_stage(&mut self) {
+    pub(super) fn refresh_stage(&mut self) {
+        self.render_stage();
+        self.render_peeks();
+        self.check_find();
+    }
+
+    fn render_stage(&mut self) {
         // Clear stage containers WITHOUT destroying live WebViews (pool keeps Rc refs).
         for child in self.stage_box.children() {
             // Removing the split Paned destroys it along with any WebView still inside.
@@ -23,6 +31,13 @@ impl AppController {
         let Some(ctrl) = self.self_rc() else {
             return;
         };
+
+        if let Some(tab) = self.state.active_tab().cloned() {
+            let page = self.build_tab_page(&ctrl, &tab);
+            self.stage_box.pack_start(&page, true, true, 0);
+            self.stage_box.show_all();
+            return;
+        }
 
         let (ws_name, ws_icon) = self
             .state
@@ -118,23 +133,7 @@ impl AppController {
             return;
         };
 
-        if !active.options.enabled {
-            let enable_btn = icon_button(Icon::Power, 14, Some("Enable"), None);
-            enable_btn.style_context().add_class("btn-primary");
-            {
-                let ctrl = Rc::clone(&ctrl);
-                let svc_id = active.id.clone();
-                enable_btn.connect_clicked(move |_| {
-                    ctrl.borrow_mut().toggle_service_enabled(&svc_id);
-                });
-            }
-            let card = build_stage_card(
-                Icon::Power,
-                "Disabled",
-                &format!("{} is turned off", active.name),
-                "It is not loaded and shows nothing new. Its data and logins are kept.",
-                vec![enable_btn],
-            );
+        if let Some(card) = self.build_unloaded_card(&ctrl, &active) {
             self.stage_box.pack_start(&card, true, true, 0);
             self.stage_box.show_all();
             return;
@@ -174,12 +173,44 @@ impl AppController {
             return;
         }
 
-        if self.state.is_hibernated(&active.id) {
+        let view = self.pool.ensure_view(&active);
+        WebViewPool::detach_widget(view.upcast_ref::<gtk::Widget>());
+        self.stage_box.pack_start(&view, true, true, 0);
+        self.stage_box.show_all();
+    }
+
+    /// What to show instead of the page of a service that is not loaded.
+    pub(super) fn build_unloaded_card(
+        &self,
+        ctrl: &Rc<RefCell<Self>>,
+        service: &ServiceItem,
+    ) -> Option<gtk::Box> {
+        if !service.options.enabled {
+            let enable_btn = icon_button(Icon::Power, 14, Some("Enable"), None);
+            enable_btn.style_context().add_class("btn-primary");
+            {
+                let ctrl = Rc::clone(ctrl);
+                let svc_id = service.id.clone();
+                enable_btn.connect_clicked(move |_| {
+                    ctrl.borrow_mut().toggle_service_enabled(&svc_id);
+                });
+            }
+            let card = build_stage_card(
+                Icon::Power,
+                "Disabled",
+                &format!("{} is turned off", service.name),
+                "It is not loaded and shows nothing new. Its data and logins are kept.",
+                vec![enable_btn],
+            );
+            return Some(card);
+        }
+
+        if self.state.is_hibernated(&service.id) {
             let wake_btn = icon_button(Icon::Wake, 14, Some("Wake service"), None);
             wake_btn.style_context().add_class("btn-primary");
             {
-                let ctrl = Rc::clone(&ctrl);
-                let svc_id = active.id.clone();
+                let ctrl = Rc::clone(ctrl);
+                let svc_id = service.id.clone();
                 wake_btn.connect_clicked(move |_| {
                     let mut c = ctrl.borrow_mut();
                     let _ = c.state.wake_service(&svc_id);
@@ -189,23 +220,17 @@ impl AppController {
             let card = build_stage_card(
                 Icon::Hibernate,
                 "Hibernated",
-                &format!("{} is asleep", active.name),
+                &format!("{} is asleep", service.name),
                 "Its WebKit view was unloaded to free memory. Wake it whenever you want to continue.",
                 vec![wake_btn],
             );
-            self.stage_box.pack_start(&card, true, true, 0);
-            self.stage_box.show_all();
-            return;
+            return Some(card);
         }
-
-        let view = self.pool.ensure_view(&active);
-        WebViewPool::detach_widget(view.upcast_ref::<gtk::Widget>());
-        self.stage_box.pack_start(&view, true, true, 0);
-        self.stage_box.show_all();
+        None
     }
 }
 
-fn build_stage_card(
+pub(super) fn build_stage_card(
     icon: Icon,
     eyebrow: &str,
     title: &str,
@@ -238,6 +263,7 @@ fn build_stage_card(
 
     let desc_lbl = gtk::Label::new(Some(description));
     desc_lbl.set_line_wrap(true);
+    desc_lbl.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
     desc_lbl.set_max_width_chars(46);
     desc_lbl.set_justify(gtk::Justification::Center);
     desc_lbl.style_context().add_class("card-body");

@@ -1,11 +1,14 @@
 mod commands;
+mod find;
 mod header;
 mod modals;
 mod notifications;
+mod peek;
 mod quiet;
 mod rail;
 mod rail_drag;
 mod stage;
+mod tabs;
 mod tray;
 
 use std::cell::{Cell, RefCell};
@@ -16,19 +19,24 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
+use crate::domain::tabs::PageProblem;
 use crate::domain::types::{
     AppState, RailEntry, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::persistence::StateStore;
 use crate::platform::tray::Tray;
 use crate::ui::icons::{build_icon, icon_button, Icon};
-use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
+use crate::ui::webviews::{
+    match_shell_shortcut, PageEvent, WebViewCallbacks, WebViewPool, FIND_HOST_CLASS,
+};
 
 const MAX_RECENT: usize = 12;
 const RAIL_WIDTH: i32 = 68;
 const COMPACT_RAIL_WIDTH: i32 = 50;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
 const BACKGROUND_LOAD_INTERVAL: Duration = Duration::from_millis(250);
+/// Pages can change their title or address all the time.
+const PAGE_CHANGE_DELAY: Duration = Duration::from_millis(40);
 /// About 10 s, so that a page that never finishes does not hold up the others.
 const BACKGROUND_LOAD_MAX_WAITS: u32 = 40;
 
@@ -53,7 +61,16 @@ pub struct AppController {
     unread_btn: gtk::Button,
     quiet_btn: gtk::Button,
     header_box: gtk::Box,
+    tab_bar: tabs::TabBar,
+    tabs_unsaved: bool,
     stage_box: gtk::Box,
+    /// The stage with the previews over it.
+    stage_layers: gtk::Overlay,
+    /// The problem that the stage shows instead of the page of the active tab.
+    shown_problem: Option<PageProblem>,
+    /// From bottom to top.
+    peeks: Vec<peek::Peek>,
+    find: Option<find::FindBar>,
     pool: WebViewPool,
     magic_bar_win: Option<gtk::Window>,
     self_ref: Option<Rc<RefCell<AppController>>>,
@@ -183,15 +200,19 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     // Right main column: whisper-thin 36px header strip + stage.
     let main_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_col.set_hexpand(true);
+    main_col.style_context().add_class(FIND_HOST_CLASS);
     let header_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_box.style_context().add_class("header-strip");
     main_col.pack_start(&header_box, false, false, 0);
+    let tab_bar = tabs::TabBar::new(&main_col);
 
     let stage_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
     stage_box.set_hexpand(true);
     stage_box.set_vexpand(true);
     stage_box.style_context().add_class("stage-canvas");
-    main_col.pack_start(&stage_box, true, true, 0);
+    let stage_layers = gtk::Overlay::new();
+    stage_layers.add(&stage_box);
+    main_col.pack_start(&stage_layers, true, true, 0);
 
     root.pack_start(&main_col, true, true, 0);
 
@@ -246,9 +267,46 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         on_view_created: {
             let holder = Rc::clone(&weak_holder);
             Rc::new(move |service, view| {
-                if let Some(ctrl) = holder.borrow().as_ref() {
+                if let (Some(ctrl), Some(service)) = (holder.borrow().as_ref(), service) {
                     notifications::connect_view(ctrl, service, view);
                 }
+            })
+        },
+        on_link: {
+            let holder = Rc::clone(&weak_holder);
+            Rc::new(move |source, url, by_click| {
+                if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                    AppController::follow_new_window_link(&rc, source, url, by_click);
+                }
+            })
+        },
+        on_window: {
+            let holder = Rc::clone(&weak_holder);
+            Rc::new(move |source, opener| {
+                let rc = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade)?;
+                AppController::open_script_window(&rc, source, opener)
+            })
+        },
+        on_page_event: {
+            let holder = Rc::clone(&weak_holder);
+            let is_pending = Rc::new(Cell::new(false));
+            // WebKit reports from within calls that are made while the controller is borrowed.
+            Rc::new(move |id, event| {
+                let changed = event == PageEvent::Changed;
+                if changed && is_pending.replace(true) {
+                    return;
+                }
+                let (holder, is_pending) = (Rc::clone(&holder), Rc::clone(&is_pending));
+                let id = id.to_string();
+                let delay = if changed { PAGE_CHANGE_DELAY } else { Duration::ZERO };
+                glib::timeout_add_local_once(delay, move || {
+                    if changed {
+                        is_pending.set(false);
+                    }
+                    if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                        AppController::on_page_event(&rc, &id, event);
+                    }
+                });
             })
         },
     };
@@ -274,7 +332,13 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         unread_btn,
         quiet_btn,
         header_box,
+        tab_bar,
+        tabs_unsaved: false,
         stage_box,
+        stage_layers,
+        shown_problem: None,
+        peeks: Vec::new(),
+        find: None,
         pool,
         magic_bar_win: None,
         self_ref: None,
@@ -290,6 +354,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     controller.borrow_mut().self_ref = Some(Rc::clone(&controller));
 
     AppController::accept_rail_drops(&controller, scrolled_services.vadjustment());
+    AppController::connect_tab_bar(&controller);
 
     // Rail buttons.
     {
@@ -324,7 +389,11 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     {
         let ctrl = Rc::clone(&controller);
         window.connect_key_press_event(move |_w, event| {
-            if let Some(cmd) = match_shell_shortcut(event) {
+            if AppController::close_peek_with_key(&ctrl, event) {
+                return glib::Propagation::Stop;
+            }
+            let tab_command = ctrl.borrow().match_tab_shortcut(event);
+            if let Some(cmd) = match_shell_shortcut(event).or(tab_command) {
                 AppController::dispatch_command(&ctrl, cmd);
                 return glib::Propagation::Stop;
             }
@@ -524,7 +593,8 @@ impl AppController {
         self.render_workspace_switcher();
         self.render_rail();
         self.render_header();
-        self.render_stage();
+        self.render_tabs();
+        self.refresh_stage();
         self.load_in_background();
     }
 

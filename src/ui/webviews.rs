@@ -1,4 +1,6 @@
-use std::cell::RefCell;
+mod pages;
+
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
@@ -6,7 +8,6 @@ use std::time::Duration;
 
 use gtk::cairo;
 use gtk::gdk;
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use webkit2gtk::{
@@ -18,6 +19,7 @@ use webkit2gtk::{
 };
 
 use crate::domain::badge::parse_title_badge;
+use crate::domain::tabs::{same_site, TABS_SESSION};
 use crate::domain::types::{
     is_allowed_webview_uri, is_safe_external_url, ServiceItem, ServiceOptions, ServiceRuntime,
     ShellCommand, ZoomStep,
@@ -26,25 +28,50 @@ use crate::persistence::StateStore;
 use crate::platform::webkit_features::settings_without_worker_notifications;
 use crate::ui::favicon::{decode_icon, icon_surface, IconChange};
 
+pub use pages::PageEvent;
+
+/// Marks the boxes in which a find bar can sit above the page.
+pub const FIND_HOST_CLASS: &str = "find-host";
+
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
 
-type ViewHook = dyn Fn(&ServiceItem, &WebView);
+type ViewHook = dyn Fn(Option<&ServiceItem>, &WebView);
+type LinkHook = dyn Fn(&ViewId, &str, bool);
+type WindowHook = dyn Fn(&ViewId, &WebView) -> Option<WebView>;
+type PageHook = dyn Fn(&str, PageEvent);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewId {
+    Service(String),
+    /// A tab or a preview.
+    Page(String),
+}
 
 pub struct WebViewCallbacks {
     pub on_runtime_changed: Rc<dyn Fn()>,
     pub on_favicon_changed: Rc<dyn Fn()>,
     pub on_popout_closed: Rc<dyn Fn(String)>,
     pub on_command: Rc<dyn Fn(ShellCommand)>,
-    /// Runs before the first page load.
+    /// Runs for every view of the app, before its first page load. The service is the one whose
+    /// logins the view uses, if any.
     pub on_view_created: Rc<ViewHook>,
+    /// A link wants a new window. The flag is whether a click or key press asked for it, which
+    /// counts once.
+    pub on_link: Rc<LinkHook>,
+    /// A script wants a window after a click or key press.
+    pub on_window: Rc<WindowHook>,
+    pub on_page_event: Rc<PageHook>,
 }
 
 pub struct WebViewPool {
     store: StateStore,
     callbacks: WebViewCallbacks,
     views: HashMap<String, WebView>,
+    pages: HashMap<String, pages::Page>,
+    /// Views with the same logins must share a context.
+    contexts: HashMap<String, glib::WeakRef<WebContext>>,
     popouts: HashMap<String, gtk::Window>,
     favicons: HashMap<String, cairo::Surface>,
     custom_icons: HashMap<String, cairo::Surface>,
@@ -59,6 +86,8 @@ impl WebViewPool {
             store,
             callbacks,
             views: HashMap::new(),
+            pages: HashMap::new(),
+            contexts: HashMap::new(),
             popouts: HashMap::new(),
             favicons: HashMap::new(),
             custom_icons: HashMap::new(),
@@ -108,14 +137,13 @@ impl WebViewPool {
         icons
     }
 
-    pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
-        if let Some(existing) = self.views.get(&service.id) {
-            self.apply_mute(existing, service.muted);
-            return existing.clone();
+    /// Every WebContext of the app is made here.
+    fn session_context(&mut self, session_id: &str) -> WebContext {
+        if let Some(context) = self.contexts.get(session_id).and_then(glib::WeakRef::upgrade) {
+            return context;
         }
-
-        let paths = self.store.session_paths(&service.id);
-        let session = self.store.create_session(&service.id);
+        let paths = self.store.session_paths(session_id);
+        let session = self.store.create_session(session_id);
 
         let data_manager = WebsiteDataManager::builder()
             .base_data_directory(paths.data_dir.to_string_lossy().as_ref())
@@ -139,14 +167,29 @@ impl WebViewPool {
 
         let context = WebContext::with_website_data_manager(&data_manager);
         context.set_favicon_database_directory(Some(paths.favicon_dir.to_string_lossy().as_ref()));
+        self.contexts.insert(session_id.to_string(), context.downgrade());
+        context
+    }
 
-        let view = WebView::builder()
-            .web_context(&context)
-            .settings(&settings_without_worker_notifications())
-            .build();
+    /// Every WebView of the app is made here. `service` is the one whose logins it uses. A view with
+    /// an `opener` is the window that a script of that view asked for.
+    fn create_view(
+        &mut self,
+        id: &ViewId,
+        service: Option<&ServiceItem>,
+        opener: Option<&WebView>,
+    ) -> WebView {
+        let builder = WebView::builder().settings(&settings_without_worker_notifications());
+        let view = match opener {
+            Some(opener) => builder.related_view(opener),
+            None => {
+                let session = service.map_or(TABS_SESSION, |service| service.id.as_str());
+                builder.web_context(&self.session_context(session))
+            }
+        }
+        .build();
         view.set_hexpand(true);
         view.set_vexpand(true);
-        self.apply_mute(&view, service.muted);
 
         if let Some(settings) = WebViewExt::settings(&view) {
             settings.set_enable_javascript(true);
@@ -155,8 +198,95 @@ impl WebViewPool {
             settings.set_enable_media_stream(true);
             settings.set_enable_developer_extras(true);
         }
-        view.set_zoom_level(zoom_level(&service.options));
-        apply_page_options(&view, &service.options);
+        if let Some(service) = service {
+            self.apply_mute(&view, service.muted);
+            view.set_zoom_level(zoom_level(&service.options));
+            apply_page_options(&view, &service.options);
+        }
+
+        // One click must not open more than one window.
+        let clicked = Rc::new(Cell::new(false));
+        {
+            let clicked = Rc::clone(&clicked);
+            view.connect_event(move |_, event| {
+                use gdk::EventType::{ButtonPress, KeyPress, TouchBegin};
+                if matches!(event.event_type(), ButtonPress | KeyPress | TouchBegin) {
+                    clicked.set(true);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        // Policy: hand over links that want a new window; restrict guest schemes.
+        {
+            let id = id.clone();
+            let clicked = Rc::clone(&clicked);
+            let on_link = Rc::clone(&self.callbacks.on_link);
+            view.connect_decide_policy(move |_wv, decision, decision_type| {
+                let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else {
+                    return false;
+                };
+                let Some(action) = nav.navigation_action() else {
+                    return false;
+                };
+                let Some(request) = action.request() else {
+                    return false;
+                };
+                let Some(uri) = request.uri() else {
+                    return false;
+                };
+                let uri_str = uri.as_str();
+
+                if decision_type == PolicyDecisionType::NewWindowAction {
+                    if is_safe_external_url(uri_str) {
+                        on_link(&id, uri_str, action.is_user_gesture() && clicked.take());
+                    }
+                    decision.ignore();
+                    return true;
+                }
+
+                if decision_type == PolicyDecisionType::NavigationAction
+                    && !is_allowed_webview_uri(uri_str)
+                {
+                    decision.ignore();
+                    return true;
+                }
+
+                false
+            });
+        }
+        {
+            let id = id.clone();
+            let on_window = Rc::clone(&self.callbacks.on_window);
+            view.connect_create(move |opener, action| {
+                let by_click = action.is_user_gesture() && clicked.take();
+                by_click.then(|| on_window(&id, opener)).flatten().map(|window| window.upcast())
+            });
+        }
+
+        // Capture global shell shortcuts even when a web service has focus.
+        {
+            let on_command = Rc::clone(&self.callbacks.on_command);
+            view.connect_key_press_event(move |_wv, event| {
+                if let Some(cmd) = match_shell_shortcut(event) {
+                    on_command(cmd);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        (self.callbacks.on_view_created)(service, &view);
+        view
+    }
+
+    pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
+        if let Some(existing) = self.views.get(&service.id) {
+            self.apply_mute(existing, service.muted);
+            return existing.clone();
+        }
+
+        let view = self.create_view(&ViewId::Service(service.id.clone()), Some(service), None);
 
         // Seed runtime entry.
         self.runtime.borrow_mut().insert(
@@ -227,53 +357,6 @@ impl WebViewPool {
             });
         }
 
-        // Policy: open external popups in system browser; restrict guest schemes.
-        view.connect_decide_policy(|_wv, decision, decision_type| {
-            let Some(nav) = decision.downcast_ref::<NavigationPolicyDecision>() else {
-                return false;
-            };
-            let Some(action) = nav.navigation_action() else {
-                return false;
-            };
-            let Some(request) = action.request() else {
-                return false;
-            };
-            let Some(uri) = request.uri() else {
-                return false;
-            };
-            let uri_str = uri.as_str();
-
-            if decision_type == PolicyDecisionType::NewWindowAction {
-                if is_safe_external_url(uri_str) {
-                    let _ = gio::AppInfo::launch_default_for_uri(uri_str, gio::AppLaunchContext::NONE);
-                }
-                decision.ignore();
-                return true;
-            }
-
-            if decision_type == PolicyDecisionType::NavigationAction
-                && !is_allowed_webview_uri(uri_str)
-            {
-                decision.ignore();
-                return true;
-            }
-
-            false
-        });
-
-        // Capture global shell shortcuts even when a web service has focus.
-        {
-            let on_command = Rc::clone(&self.callbacks.on_command);
-            view.connect_key_press_event(move |_wv, event| {
-                if let Some(cmd) = match_shell_shortcut(event) {
-                    on_command(cmd);
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-        }
-
-        (self.callbacks.on_view_created)(service, &view);
         view.load_uri(&service.url);
         view.show();
         self.views.insert(service.id.clone(), view.clone());
@@ -311,18 +394,21 @@ impl WebViewPool {
         win.set_title(&popout_title(service));
         win.set_default_size(1100, 760);
         win.set_size_request(520, 400);
-        win.add(&view);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        content.style_context().add_class(FIND_HOST_CLASS);
+        content.pack_start(&view, true, true, 0);
+        win.add(&content);
 
         // Capture shortcuts inside pop-out windows too.
         let svc_id = service.id.clone();
         let detaching = Rc::clone(&self.detaching_popouts);
         let on_popout_closed = Rc::clone(&self.callbacks.on_popout_closed);
         let view_for_close = view.clone();
-        win.connect_delete_event(move |pop_win, _event| {
+        win.connect_delete_event(move |_, _event| {
             let is_manual = detaching.borrow().get(&svc_id).copied().unwrap_or(false);
             if !is_manual {
                 // Detach live WebView BEFORE window teardown so session state stays alive.
-                pop_win.remove(&view_for_close);
+                Self::detach_widget(view_for_close.upcast_ref());
                 on_popout_closed(svc_id.clone());
             }
             glib::Propagation::Proceed
@@ -340,8 +426,8 @@ impl WebViewPool {
             .borrow_mut()
             .insert(service_id.to_string(), true);
         if let Some(view) = self.views.get(service_id) {
-            if view.parent().as_ref() == Some(win.upcast_ref::<gtk::Widget>()) {
-                win.remove(view);
+            if view.is_ancestor(&win) {
+                Self::detach_widget(view.upcast_ref());
             }
         }
         win.close();
@@ -376,6 +462,7 @@ impl WebViewPool {
             Self::detach_widget(view.upcast_ref::<gtk::Widget>());
             drop(view);
         }
+        self.unload_pages_of(service_id);
         if let Some(entry) = self.runtime.borrow_mut().get_mut(service_id) {
             entry.loading = false;
         }
@@ -413,7 +500,7 @@ impl WebViewPool {
     }
 
     pub fn data_manager(&self, service_id: &str) -> Option<WebsiteDataManager> {
-        self.views.get(service_id)?.website_data_manager()
+        self.contexts.get(service_id)?.upgrade()?.website_data_manager()
     }
 
     pub fn reload(&self, service_id: &str) {
@@ -423,7 +510,7 @@ impl WebViewPool {
     }
 
     pub fn set_muted(&self, service_id: &str, muted: bool) {
-        if let Some(view) = self.views.get(service_id) {
+        for view in self.views_with_logins_of(service_id) {
             self.apply_mute(view, muted);
         }
     }
@@ -444,7 +531,7 @@ impl WebViewPool {
         if let Some(win) = self.popouts.get(&service.id) {
             win.set_title(&popout_title(service));
         }
-        if let Some(view) = self.views.get(&service.id) {
+        for view in self.views_with_logins_of(&service.id) {
             view.set_zoom_level(zoom_level(&service.options));
         }
     }
@@ -454,17 +541,22 @@ impl WebViewPool {
         self.views.iter().find(|(_, view)| view.has_focus()).map(|(id, _)| id.clone())
     }
 
-    pub fn apply_edit(&self, service: &ServiceItem, previous: &ServiceItem) {
+    pub fn apply_edit(&mut self, service: &ServiceItem, previous: &ServiceItem) {
         if let Some(win) = self.popouts.get(&service.id) {
             win.set_title(&popout_title(service));
         }
-        if let Some(view) = self.views.get(&service.id) {
+        // Its tabs no longer get its logins.
+        if !same_site(&service.url, &previous.url) {
+            self.unload_pages_of(&service.id);
+        }
+        let main_view = self.views.get(&service.id);
+        for view in self.views_with_logins_of(&service.id) {
             self.apply_mute(view, service.muted);
             let reload = service.options.needs_reload(&previous.options);
             if reload {
                 apply_page_options(view, &service.options);
             }
-            if service.url != previous.url {
+            if service.url != previous.url && Some(view) == main_view {
                 view.load_uri(&service.url);
             } else if reload {
                 view.reload();
@@ -476,6 +568,9 @@ impl WebViewPool {
         let popout_ids: Vec<String> = self.popouts.keys().cloned().collect();
         for id in popout_ids {
             self.bring_back(&id);
+        }
+        for id in self.pages.keys().cloned().collect::<Vec<_>>() {
+            self.unload_page(&id);
         }
         for (_id, view) in self.views.drain() {
             Self::detach_widget(view.upcast_ref::<gtk::Widget>());
@@ -545,12 +640,28 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
         (Some('o'), true) => Some(ShellCommand::PopoutActive),
         (Some('r'), false) => Some(ShellCommand::ReloadActive),
         (Some('b'), false) => Some(ShellCommand::ToggleRail),
+        (Some('f'), false) => Some(ShellCommand::Find),
+        (Some('t'), false) => Some(ShellCommand::NewTab),
         (Some('+' | '='), _) => Some(ShellCommand::Zoom(ZoomStep::In)),
         (Some('-'), _) => Some(ShellCommand::Zoom(ZoomStep::Out)),
         (Some('0'), _) => Some(ShellCommand::Zoom(ZoomStep::Reset)),
         (Some(digit @ '1'..='9'), false) => {
             Some(ShellCommand::SwitchIndex((digit as u8 - b'1') as usize))
         }
+        _ => None,
+    }
+}
+
+/// The keys that only mean something to the shell while a tab is open.
+pub fn match_tab_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
+    let state = event.state();
+    let others = gdk::ModifierType::MOD1_MASK | gdk::ModifierType::SHIFT_MASK;
+    if !state.contains(gdk::ModifierType::CONTROL_MASK) || state.intersects(others) {
+        return None;
+    }
+    match event.keyval().to_unicode().map(|c| c.to_ascii_lowercase()) {
+        Some('w') => Some(ShellCommand::CloseTab),
+        Some('l') => Some(ShellCommand::FocusAddress),
         _ => None,
     }
 }

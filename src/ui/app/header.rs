@@ -41,7 +41,9 @@ impl AppController {
             self.header_box.pack_start(&rail_btn, false, false, 0);
         }
 
-        let active_service = self.state.active_service().cloned();
+        // A tab has controls of its own.
+        let active_service =
+            self.state.active_service().filter(|_| self.state.active_tab_id.is_none()).cloned();
         let active_ws = self.state.active_workspace().cloned();
         let active_ws_name = active_ws
             .as_ref()

@@ -239,6 +239,9 @@ impl AppController {
 
     pub(super) fn shut_down(&mut self) {
         self.tray = None;
+        if self.tabs_unsaved {
+            self.persist();
+        }
         self.pool.destroy_all();
         self.self_ref = None;
     }

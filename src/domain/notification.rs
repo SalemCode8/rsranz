@@ -14,7 +14,7 @@ pub fn page_text(title: &str, body: &str, markup: bool) -> String {
     }
 }
 
-fn one_line(raw: &str, max: usize) -> String {
+pub(super) fn one_line(raw: &str, max: usize) -> String {
     let words = raw.split(|c: char| c.is_whitespace() || c.is_control());
     let line = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(max) {

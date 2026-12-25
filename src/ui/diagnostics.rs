@@ -7,11 +7,13 @@ use gtk::prelude::*;
 use gtk::{gio, glib, pango};
 use webkit2gtk::{WebsiteDataManager, WebsiteDataManagerExtManual, WebsiteDataTypes};
 
+use crate::domain::tabs::TABS_SESSION;
 use crate::domain::types::AppState;
 use crate::persistence::StateStore;
 use crate::platform::diagnostics::{
     clear_stopped_cache, http_cache_dir, report, service_usage, versions, ServiceUsage,
 };
+use crate::ui::dialogs::open_confirm_dialog;
 
 type LiveData = dyn Fn(&str) -> Option<WebsiteDataManager>;
 
@@ -24,6 +26,8 @@ struct Row {
 struct Page {
     store: StateStore,
     state: AppState,
+    /// Id and name of every service, and then of the browser tabs.
+    sessions: Vec<(String, String)>,
     live_data: Box<LiveData>,
     rows: Vec<Row>,
     usage: RefCell<Vec<Option<ServiceUsage>>>,
@@ -31,7 +35,7 @@ struct Page {
     export: gtk::Button,
 }
 
-/// `live_data` returns the data manager of a service whose web view exists right now, because
+/// `live_data` returns the data manager of a session whose web view exists right now, because
 /// only WebKit itself can clear the cache of a running view without breaking it.
 pub fn build_diagnostics_page(
     store: &StateStore,
@@ -53,15 +57,18 @@ pub fn build_diagnostics_page(
     for (column, title) in (0..).zip(["Service", "Data", "Cache"]) {
         table.attach(&heading(title), column, 0, 1, 1);
     }
+    let mut sessions: Vec<(String, String)> =
+        state.services.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+    sessions.push((TABS_SESSION.to_string(), "Browser tabs".to_string()));
     let mut rows = Vec::new();
-    for (line, service) in (1..).zip(&state.services) {
-        let name = text_label(&service.name);
+    for (line, (_, session_name)) in (1..).zip(&sessions) {
+        let name = text_label(session_name);
         name.set_hexpand(true);
         name.set_single_line_mode(true);
         name.set_ellipsize(pango::EllipsizeMode::End);
         let clear = gtk::Button::with_label("Clear cache");
         clear.style_context().add_class("btn-secondary");
-        clear.set_tooltip_text(Some(&format!("Clear cache for {}", service.name)));
+        clear.set_tooltip_text(Some(&format!("Clear cache for {session_name}")));
         let row = Row {
             data: text_label(""),
             cache: text_label(""),
@@ -88,6 +95,14 @@ pub fn build_diagnostics_page(
     note.set_max_width_chars(60);
     root.pack_start(&note, false, false, 0);
 
+    let clear_tabs = gtk::Button::with_label("Clear all browser tab data…");
+    clear_tabs.style_context().add_class("btn-secondary");
+    clear_tabs.set_halign(gtk::Align::Start);
+    clear_tabs.set_tooltip_text(Some(
+        "Delete the sign-ins, site data and cache that all browser tabs share",
+    ));
+    root.pack_start(&clear_tabs, false, false, 0);
+
     let status = text_label("");
     status.set_line_wrap(true);
     status.set_max_width_chars(60);
@@ -104,6 +119,7 @@ pub fn build_diagnostics_page(
     let page = Rc::new(Page {
         store: store.clone(),
         state: state.clone(),
+        sessions,
         live_data: Box::new(live_data),
         usage: RefCell::new(vec![None; rows.len()]),
         rows,
@@ -113,7 +129,29 @@ pub fn build_diagnostics_page(
     // Only these handlers own the page, so it ends with its widgets.
     for (index, row) in page.rows.iter().enumerate() {
         let page = Rc::clone(&page);
-        row.clear.connect_clicked(move |_| page.clear_cache(index));
+        row.clear.connect_clicked(move |_| page.clear(index, false));
+    }
+    {
+        let page = Rc::downgrade(&page);
+        clear_tabs.connect_clicked(move |button| {
+            let window = button.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
+            let Some(window) = window else {
+                return;
+            };
+            let page = page.clone();
+            open_confirm_dialog(
+                &window,
+                "Clear all browser tab data?",
+                "You are signed out of the sites in your browser tabs. Tabs that use the logins of \
+                 a service, and the services, are not changed.",
+                "Clear data",
+                move || {
+                    if let Some(page) = page.upgrade() {
+                        page.clear(page.sessions.len() - 1, true);
+                    }
+                },
+            );
+        });
     }
     {
         let page = Rc::clone(&page);
@@ -129,7 +167,7 @@ impl Page {
     fn scan(self: &Rc<Self>, indexes: Vec<usize>) {
         let mut jobs = Vec::new();
         for index in indexes {
-            if let (Some(row), Some(service)) = (self.rows.get(index), self.state.services.get(index)) {
+            if let (Some(row), Some((id, _))) = (self.rows.get(index), self.sessions.get(index)) {
                 row.data.set_text("Scanning…");
                 row.cache.set_text("Scanning…");
                 row.clear.set_sensitive(false);
@@ -137,7 +175,7 @@ impl Page {
                 if let Some(slot) = self.usage.borrow_mut().get_mut(index) {
                     *slot = None;
                 }
-                jobs.push((index, service.id.clone()));
+                jobs.push((index, id.clone()));
             }
         }
         let store = self.store.clone();
@@ -164,20 +202,22 @@ impl Page {
         self.export.set_sensitive(all.iter().all(Option::is_some));
     }
 
-    fn clear_cache(self: &Rc<Self>, index: usize) {
-        let (Some(row), Some(service)) = (self.rows.get(index), self.state.services.get(index)) else {
+    /// Clears the cache, or `everything` of the browser tabs.
+    fn clear(self: &Rc<Self>, index: usize, everything: bool) {
+        let (Some(row), Some((id, _))) = (self.rows.get(index), self.sessions.get(index)) else {
             return;
         };
         // Also checked for a live view: WebKit follows a symlinked cache folder.
-        if let Err(err) = http_cache_dir(&self.store, &service.id) {
+        if let Err(err) = http_cache_dir(&self.store, id) {
             self.show_status(&err.to_string(), true);
             return;
         }
         row.clear.set_sensitive(false);
-        let results = if let Some(manager) = (self.live_data)(&service.id) {
+        let results = if let Some(manager) = (self.live_data)(id) {
             let (sender, results) = mpsc::channel();
+            let cache = WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE;
             manager.clear(
-                WebsiteDataTypes::DISK_CACHE | WebsiteDataTypes::MEMORY_CACHE,
+                if everything { WebsiteDataTypes::ALL } else { cache },
                 glib::TimeSpan(0),
                 gio::Cancellable::NONE,
                 move |result| {
@@ -186,16 +226,23 @@ impl Page {
             );
             results
         } else {
-            let (store, id) = (self.store.clone(), service.id.clone());
+            let (store, id) = (self.store.clone(), id.clone());
             self.in_background(move |results| {
-                let _ = results.send(clear_stopped_cache(&store, &id).map_err(|err| err.to_string()));
+                let _ = results.send(if everything {
+                    store.remove_tabs_session().map_err(|err| format!("Could not clear the data: {err}"))
+                } else {
+                    clear_stopped_cache(&store, &id).map_err(|err| err.to_string())
+                });
             })
         };
         self.on_results(results, move |page, result| {
-            match (result, page.state.services.get(index)) {
+            match (result, page.sessions.get(index)) {
                 (Err(err), _) => page.show_status(&err, true),
-                (Ok(()), Some(service)) => {
-                    page.show_status(&format!("Cleared the cache of {}.", service.name), false);
+                (Ok(()), Some(_)) if everything => {
+                    page.show_status("Cleared all browser tab data. Reload tabs that are open.", false);
+                }
+                (Ok(()), Some((_, name))) => {
+                    page.show_status(&format!("Cleared the cache of {name}."), false);
                 }
                 (Ok(()), None) => {}
             }

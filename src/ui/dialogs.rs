@@ -41,7 +41,7 @@ pub enum ServiceDialogAction {
 }
 
 pub fn open_confirm_dialog(
-    parent: &gtk::ApplicationWindow,
+    parent: &gtk::Window,
     title: &str,
     message: &str,
     confirm_label: &str,
