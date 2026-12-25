@@ -65,6 +65,52 @@ pub struct ServiceItem {
     pub initials: String,
     #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
+    pub options: ServiceOptions,
+}
+
+pub const ZOOM_MIN_PERCENT: u16 = 30;
+pub const ZOOM_MAX_PERCENT: u16 = 300;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceOptions {
+    /// A disabled service keeps its data but is never loaded.
+    pub enabled: bool,
+    pub notifications: bool,
+    pub show_unread_count: bool,
+    pub show_activity_dot: bool,
+    pub zoom_percent: u16,
+    /// Empty for the browser engine's own.
+    pub user_agent: String,
+    pub custom_css: String,
+    pub custom_js: String,
+}
+
+impl Default for ServiceOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            notifications: true,
+            show_unread_count: true,
+            show_activity_dot: true,
+            zoom_percent: 100,
+            user_agent: String::new(),
+            custom_css: String::new(),
+            custom_js: String::new(),
+        }
+    }
+}
+
+/// A divider in the rail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RailSeparator {
+    pub id: String,
+    pub workspace_id: String,
+    #[serde(default)]
+    pub label: String,
+    /// How many services of the workspace come before it.
+    pub position: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -140,12 +186,36 @@ impl WindowGeometry {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
+    pub rail_on_right: bool,
+    pub rail_collapsed: bool,
+    pub compact_tiles: bool,
+    pub keep_all_workspaces_loaded: bool,
+    /// Silences the sound and the notifications of every service.
+    pub do_not_disturb: bool,
+    /// Unix time in seconds at which do not disturb ends by itself.
+    pub do_not_disturb_until: Option<u64>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            start_minimized: false,
+            close_to_tray: false,
+            minimize_to_tray: false,
+            rail_on_right: false,
+            rail_collapsed: false,
+            compact_tiles: false,
+            keep_all_workspaces_loaded: true,
+            do_not_disturb: false,
+            do_not_disturb_until: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -167,6 +237,8 @@ pub struct AppState {
     pub window: WindowGeometry,
     #[serde(default)]
     pub settings: AppSettings,
+    #[serde(default)]
+    pub separators: Vec<RailSeparator>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

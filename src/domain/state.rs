@@ -4,9 +4,9 @@ use uuid::Uuid;
 
 use super::types::{
     derive_initials, normalize_service_url, normalize_workspace_icon, AppSettings, AppState,
-    DomainError, ServiceItem, SplitState, ThemeMode, WindowGeometry, Workspace,
+    DomainError, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode, WindowGeometry, Workspace,
     DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO, SPLIT_MIN_RATIO, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
-    WORKSPACE_COLORS,
+    WORKSPACE_COLORS, ZOOM_MAX_PERCENT, ZOOM_MIN_PERCENT,
 };
 
 pub fn new_id() -> String {
@@ -75,6 +75,7 @@ impl AppState {
             theme: ThemeMode::default(),
             window: WindowGeometry::default(),
             settings: AppSettings::default(),
+            separators: Vec::new(),
         }
     }
 
@@ -264,6 +265,7 @@ impl AppState {
             color: chosen_color,
             initials: chosen_initials,
             muted: false,
+            options: ServiceOptions::default(),
         });
 
         if activate && target_ws == self.active_workspace_id {
@@ -656,6 +658,23 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
             },
             initials,
             muted: svc.muted,
+            options: ServiceOptions {
+                zoom_percent: svc.options.zoom_percent.clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT),
+                ..svc.options
+            },
+        });
+    }
+
+    let mut separators: Vec<RailSeparator> = Vec::new();
+    for sep in raw.separators {
+        let duplicate = separators.iter().any(|kept| kept.id == sep.id);
+        if sep.id.trim().is_empty() || duplicate || !ws_ids.contains(&sep.workspace_id) {
+            continue;
+        }
+        let in_workspace = services.iter().filter(|s| s.workspace_id == sep.workspace_id).count();
+        separators.push(RailSeparator {
+            position: sep.position.min(in_workspace),
+            ..sep
         });
     }
 
@@ -705,6 +724,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
             ..raw.window
         },
         settings: raw.settings,
+        separators,
     };
     if !state.split_is_valid() {
         state.disable_split();
@@ -888,6 +908,9 @@ mod tests {
             start_minimized: true,
             close_to_tray: true,
             minimize_to_tray: true,
+            keep_all_workspaces_loaded: false,
+            do_not_disturb_until: Some(1_800_000_000),
+            ..AppSettings::default()
         };
         let kept = sanitize_loaded_state(state.clone()).unwrap();
         assert_eq!(kept.window, state.window);
@@ -904,6 +927,49 @@ mod tests {
         let loaded: AppState = serde_json::from_value(previous).unwrap();
         assert!(loaded.settings.start_minimized);
         assert!(!loaded.settings.close_to_tray && !loaded.settings.minimize_to_tray);
+    }
+
+    #[test]
+    fn service_options_and_separators_default_for_older_files_and_survive_sanitize() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let ws = state.active_workspace_id.clone();
+        state.create_service("Mail", "mail.test", None, "", "", true, || "svc".to_string()).unwrap();
+        state.services[0].options = ServiceOptions {
+            enabled: false,
+            notifications: false,
+            show_unread_count: false,
+            show_activity_dot: false,
+            zoom_percent: 120,
+            user_agent: "Agent/1".to_string(),
+            custom_css: "a{}".to_string(),
+            custom_js: "1".to_string(),
+        };
+        let separator = |id: &str, workspace_id: &str, position| RailSeparator {
+            id: id.to_string(),
+            workspace_id: workspace_id.to_string(),
+            label: "Work".to_string(),
+            position,
+        };
+        state.separators = vec![separator("sep", &ws, 1)];
+        assert_eq!(sanitize_loaded_state(state.clone()).unwrap(), state);
+
+        let mut older = serde_json::to_value(&state).unwrap();
+        older.as_object_mut().unwrap().remove("separators");
+        older["services"][0].as_object_mut().unwrap().remove("options");
+        let loaded = sanitize_loaded_state(serde_json::from_value(older).unwrap()).unwrap();
+        assert_eq!(loaded.services[0].options, ServiceOptions::default());
+        assert!(loaded.separators.is_empty());
+
+        state.services[0].options.zoom_percent = 9000;
+        state.separators = vec![
+            separator("sep", &ws, 99),
+            separator("sep", &ws, 0),
+            separator("", &ws, 0),
+            separator("lost", "no-such-workspace", 0),
+        ];
+        let kept = sanitize_loaded_state(state).unwrap();
+        assert_eq!(kept.services[0].options.zoom_percent, ZOOM_MAX_PERCENT);
+        assert_eq!(kept.separators, [separator("sep", &ws, 1)]);
     }
 
     #[test]
