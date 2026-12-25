@@ -11,7 +11,12 @@ use crate::ui::webviews::WebViewPool;
 
 impl AppController {
     pub(super) fn refresh_stage(&mut self) {
+        let focused = self.window.focused_widget().filter(|focus| focus.is_ancestor(&self.stage_box));
         self.render_stage();
+        // Taking a page out and putting it back drops its keyboard focus.
+        if let Some(focused) = focused.filter(|focus| focus.is_ancestor(&self.stage_box)) {
+            focused.grab_focus();
+        }
         self.render_peeks();
         self.check_find();
     }

@@ -73,10 +73,7 @@ impl AppController {
                     c.window.clone()
                 };
                 show_window(&window);
-                let view = ctrl.borrow().pool.service_view(&id).cloned();
-                if let Some(view) = view {
-                    view.grab_focus();
-                }
+                AppController::focus_stage(&ctrl);
             });
         }
         strip.pack_end(&back, false, false, 0);

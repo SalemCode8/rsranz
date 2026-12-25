@@ -339,30 +339,36 @@ impl AppController {
 
     /// For a tab that its page closed, or that was only opened for a download.
     fn end_tab(ctrl: &Rc<RefCell<Self>>, tab_id: &str) {
-        let opened = ctrl.borrow_mut().before_last_tab.take_if(|(id, _)| id == tab_id);
-        let Some((_, before)) = opened else {
-            return Self::close_tab(ctrl, tab_id);
-        };
-        {
+        let was_active = {
             let mut c = ctrl.borrow_mut();
-            c.state.close_tab_and_return(tab_id, before.as_deref());
+            let was_active = c.state.active_tab_id.as_deref() == Some(tab_id);
+            match c.before_last_tab.take_if(|(id, _)| id == tab_id) {
+                Some((_, before)) => c.state.close_tab_and_return(tab_id, before.as_deref()),
+                None => c.state.close_tab(tab_id),
+            }
             c.pool.unload_page(tab_id);
             c.save_and_render();
-        }
-        Self::focus_tab(ctrl);
-        if before.is_none() {
-            Self::focus_service(ctrl);
+            was_active
+        };
+        // The user may be typing somewhere else by now.
+        if was_active {
+            Self::focus_stage(ctrl);
         }
     }
 
-    fn focus_service(ctrl: &Rc<RefCell<Self>>) {
+    /// Gives the keyboard to the page on screen, with a preview before what is under it.
+    pub(super) fn focus_stage(ctrl: &Rc<RefCell<Self>>) {
+        if Self::focus_peek(ctrl) {
+            return;
+        }
         let view = {
             let c = ctrl.borrow();
-            let id = c.state.active_service_id.as_deref();
+            let id = c.state.active_service_id.as_deref().filter(|_| c.state.active_tab_id.is_none());
             id.and_then(|id| c.pool.service_view(id)).filter(|view| view.is_mapped()).cloned()
         };
-        if let Some(view) = view {
-            view.grab_focus();
+        match view {
+            Some(view) => view.grab_focus(),
+            None => Self::focus_tab(ctrl),
         }
     }
 
