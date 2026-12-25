@@ -5,7 +5,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 
-use super::AppController;
+use super::{maximize_once_mapped, AppController};
 use crate::domain::badge::total_badge;
 use crate::platform::tray::{Tray, TrayEvent, TraySnapshot, TrayWorkspace};
 
@@ -177,9 +177,10 @@ impl AppController {
         // A window hidden while minimized comes back minimized under awesome.
         window.deiconify();
         window.hide();
-        // The window manager takes the size a window is mapped with as the one to unmaximize to.
         if let Some(normal) = normal.filter(|geometry| geometry.maximized) {
+            window.unmaximize();
             window.resize(normal.width, normal.height);
+            maximize_once_mapped(&window);
         }
     }
 

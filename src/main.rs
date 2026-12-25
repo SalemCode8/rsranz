@@ -47,7 +47,10 @@ fn main() -> gtk::glib::ExitCode {
 
     // A start with a link emits this instead of `activate`.
     app.connect_open(|application, files, _hint| {
-        application.activate();
+        // Activating a running app raises its window, which a bad link must not do.
+        if application.windows().is_empty() {
+            application.activate();
+        }
         for file in files {
             application.activate_action("open-link", Some(&file.uri().as_str().to_variant()));
         }

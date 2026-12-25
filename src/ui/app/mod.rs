@@ -61,8 +61,24 @@ fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) 
         WINDOW_MIN_HEIGHT.min(max_height),
     );
     if geometry.maximized {
-        window.maximize();
+        maximize_once_mapped(window);
     }
+}
+
+/// Window managers take the size a window is mapped with as the one to unmaximize to. Awesome
+/// counts the titlebar in it if the window is already maximized by then, so it would shrink.
+fn maximize_once_mapped(window: &gtk::ApplicationWindow) {
+    let handler = Rc::new(Cell::new(None));
+    let id = window.connect_map({
+        let handler = Rc::clone(&handler);
+        move |window| {
+            if let Some(id) = handler.take() {
+                window.disconnect(id);
+            }
+            window.maximize();
+        }
+    });
+    handler.set(Some(id));
 }
 
 pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {

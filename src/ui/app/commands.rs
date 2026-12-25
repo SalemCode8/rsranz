@@ -19,20 +19,20 @@ fn open_dialog() -> Option<gtk::Window> {
 
 impl AppController {
     pub(super) fn open_link(ctrl: &Rc<RefCell<Self>>, link: &str) {
-        // The link may have started the app with "Start minimized" on.
-        let window = ctrl.borrow().window.clone();
-        show_window(&window);
         if let Err(reason) = Self::follow_link(ctrl, link) {
             let _ = writeln!(std::io::stderr(), "Ignored a switchboard:// link: {reason}");
         }
     }
 
     fn follow_link(ctrl: &Rc<RefCell<Self>>, link: &str) -> Result<(), String> {
-        match parse_link(link).map_err(|err| err.to_string())? {
+        let request = parse_link(link).map_err(|err| err.to_string())?;
+        let window = ctrl.borrow().window.clone();
+        match request {
             LinkRequest::Open(target) => {
-                let mut c = ctrl.borrow_mut();
-                let id = target.resolve(&c.state).map(|s| s.id.clone());
+                let id = target.resolve(&ctrl.borrow().state).map(|s| s.id.clone());
                 let id = id.ok_or("no such service")?;
+                show_window(&window);
+                let mut c = ctrl.borrow_mut();
                 c.state.activate_service(&id).map_err(|err| err.to_string())?;
                 if c.state.is_popped_out(&id) {
                     c.pool.focus_popout(&id);
@@ -43,6 +43,7 @@ impl AppController {
                 if open_dialog().is_some() {
                     return Err("another dialog is open".to_string());
                 }
+                show_window(&window);
                 AppController::open_add_service_modal(ctrl, name, Some(url));
                 // Nothing focused: an Enter typed elsewhere must not confirm the dialog.
                 if let Some(dialog) = open_dialog() {
