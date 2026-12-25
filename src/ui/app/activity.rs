@@ -18,6 +18,7 @@ use crate::ui::icons::{build_icon, icon_button, Icon};
 
 /// So that the speaker of a page with many short sounds stays where the user wants to click.
 const SOUND_LINGERS: Duration = Duration::from_secs(2);
+const MIN_NAME_CHARS: i32 = 6;
 const MAX_NAME_CHARS: i32 = 24;
 
 pub(super) type Pages = HashMap<String, Weak<Page>>;
@@ -324,7 +325,10 @@ impl AppController {
                 statuses.push(Status { id: id.clone(), name: self.page_name(id), activity });
             }
         }
-        statuses.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+        statuses.sort_by(|a, b| {
+            let key = |s: &Status| (!s.activity.is_capturing(), s.name.clone(), s.id.clone());
+            key(a).cmp(&key(b))
+        });
         if statuses == self.status_shown {
             return;
         }
@@ -393,6 +397,7 @@ fn status_label(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     // The end of a site tells who it belongs to.
     label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    label.set_width_chars(MIN_NAME_CHARS);
     label.set_max_width_chars(MAX_NAME_CHARS);
     label
 }

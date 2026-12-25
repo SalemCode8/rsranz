@@ -119,7 +119,7 @@ impl DownloadsDrawer {
         empty_title.set_xalign(0.0);
         empty_title.style_context().add_class("header-title");
         empty.pack_start(&empty_title, false, false, 0);
-        let hint = small_label("Files that you download from your services show up here.");
+        let hint = small_label("Files that you download show up here.");
         empty.pack_start(&hint, false, false, 0);
         root.pack_start(&empty, false, false, 0);
 

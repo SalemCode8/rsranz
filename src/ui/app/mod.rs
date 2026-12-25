@@ -37,6 +37,7 @@ use crate::ui::webviews::{
 const MAX_RECENT: usize = 12;
 const RAIL_WIDTH: i32 = 68;
 const COMPACT_RAIL_WIDTH: i32 = 50;
+const STATUS_MIN_WIDTH: i32 = 150;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
 const BACKGROUND_LOAD_INTERVAL: Duration = Duration::from_millis(250);
 /// Pages can change their title or address all the time.
@@ -70,6 +71,7 @@ pub struct AppController {
     header_actions: gtk::Box,
     status_box: gtk::Box,
     status_shown: Vec<activity::Status>,
+    header_is_narrow: bool,
     stage_box: gtk::Box,
     /// The stage with the previews over it.
     stage_layers: gtk::Overlay,
@@ -231,7 +233,12 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     header_row.pack_start(&header_box, true, true, 0);
     let status_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     status_box.set_no_show_all(true);
-    header_row.pack_start(&status_box, false, false, 0);
+    // Any number of pages can be in it, and the window must not grow with them.
+    let status_scroller = tabs::sideways_scroller(&status_box);
+    status_scroller.set_min_content_width(STATUS_MIN_WIDTH);
+    status_scroller.set_no_show_all(true);
+    status_box.bind_property("visible", &status_scroller, "visible").sync_create().build();
+    header_row.pack_start(&status_scroller, false, false, 0);
     // The buttons keep their place when the status changes.
     let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_row.pack_start(&header_actions, false, false, 0);
@@ -383,6 +390,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         header_actions,
         status_box,
         status_shown: Vec::new(),
+        header_is_narrow: false,
         stage_box,
         stage_layers,
         shown_problem: None,
@@ -470,6 +478,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
                 if let Some(ctrl) = ctrl.upgrade() {
                     if let Ok(mut c) = ctrl.try_borrow_mut() {
                         c.save_geometry();
+                        c.fit_header();
                     }
                 }
             });

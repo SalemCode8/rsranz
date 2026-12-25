@@ -7,7 +7,20 @@ use crate::domain::types::{ServiceItem, ShellCommand, ThemeMode};
 use crate::ui::favicon::{build_color_dot, build_favicon_area};
 use crate::ui::icons::{build_colored_icon, build_icon, icon_button, workspace_icon, Icon};
 
+/// Below this width the buttons have only icons, so that the names of pages fit beside them.
+const NARROW_WIDTH: i32 = 1100;
+
 impl AppController {
+    fn is_narrow(&self) -> bool {
+        self.window.size().0 < NARROW_WIDTH
+    }
+
+    pub(super) fn fit_header(&mut self) {
+        if self.is_narrow() != self.header_is_narrow {
+            self.render_header();
+        }
+    }
+
     pub(super) fn render_header(&mut self) {
         for side in [&self.header_box, &self.header_actions] {
             for child in side.children() {
@@ -17,6 +30,11 @@ impl AppController {
         let Some(ctrl) = self.self_rc() else {
             return;
         };
+
+        // This depends on the window alone: a page must not be able to move the buttons.
+        self.header_is_narrow = self.is_narrow();
+        let has_text = !self.header_is_narrow;
+        let text = |label| has_text.then_some(label);
 
         let rail_on_right = self.state.settings.rail_on_right;
         let rail_btn = icon_button(
@@ -166,7 +184,7 @@ impl AppController {
                     Icon::Hibernate
                 },
                 14,
-                Some(if is_hibernated { "Wake" } else { "Hibernate" }),
+                text(if is_hibernated { "Wake" } else { "Hibernate" }),
                 Some("Toggle hibernation"),
             );
             hibernate_btn.style_context().add_class("pill-btn");
@@ -197,7 +215,7 @@ impl AppController {
                     Icon::PopOut
                 },
                 14,
-                Some(if is_popped { "Bring back" } else { "Pop out" }),
+                text(if is_popped { "Bring back" } else { "Pop out" }),
                 Some("Pop out window (Ctrl+Shift+O)"),
             );
             popout_btn.style_context().add_class("pill-btn");
@@ -262,7 +280,7 @@ impl AppController {
                     Icon::Split
                 },
                 14,
-                Some(if self.state.split.enabled {
+                text(if self.state.split.enabled {
                     "Exit split"
                 } else {
                     "Split"
@@ -336,10 +354,12 @@ impl AppController {
         search_inner.set_halign(gtk::Align::Center);
         search_inner.set_valign(gtk::Align::Center);
         search_inner.pack_start(&build_icon(Icon::Search, 13), false, false, 0);
-        search_inner.pack_start(&gtk::Label::new(Some("Search")), false, false, 0);
-        let shortcut_chip = gtk::Label::new(Some("Ctrl+K"));
-        shortcut_chip.style_context().add_class("header-shortcut-chip");
-        search_inner.pack_start(&shortcut_chip, false, false, 0);
+        if let Some(label) = text("Search") {
+            search_inner.pack_start(&gtk::Label::new(Some(label)), false, false, 0);
+            let shortcut_chip = gtk::Label::new(Some("Ctrl+K"));
+            shortcut_chip.style_context().add_class("header-shortcut-chip");
+            search_inner.pack_start(&shortcut_chip, false, false, 0);
+        }
         search_btn.add(&search_inner);
         search_btn.style_context().add_class("pill-btn");
         search_btn.style_context().add_class("is-search");

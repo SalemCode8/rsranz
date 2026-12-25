@@ -97,27 +97,33 @@ fn fill_address(entry: &gtk::Entry, address: &ShownAddress) {
     entry.set_attributes(&bold);
 }
 
+/// Lets a row be wider than its place.
+pub(super) fn sideways_scroller(row: &gtk::Box) -> gtk::ScrolledWindow {
+    let scroller = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroller.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
+    scroller.set_propagate_natural_width(true);
+    scroller.add(row);
+    // A mouse wheel turns up and down.
+    scroller.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
+    scroller.connect_scroll_event(|scroller, event| {
+        let (dx, dy) = match event.direction() {
+            gdk::ScrollDirection::Up | gdk::ScrollDirection::Left => (0.0, -1.0),
+            gdk::ScrollDirection::Down | gdk::ScrollDirection::Right => (0.0, 1.0),
+            _ => event.delta(),
+        };
+        let position = scroller.hadjustment();
+        position.set_value(position.value() + (dx + dy) * 60.0);
+        glib::Propagation::Stop
+    });
+    scroller
+}
+
 impl TabBar {
     pub(super) fn new(column: &gtk::Box) -> Self {
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         strip.style_context().add_class("tab-strip");
         let items_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let scroller = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scroller.set_policy(gtk::PolicyType::External, gtk::PolicyType::Never);
-        scroller.set_propagate_natural_width(true);
-        scroller.add(&items_box);
-        // A mouse wheel turns up and down.
-        scroller.add_events(gdk::EventMask::SCROLL_MASK | gdk::EventMask::SMOOTH_SCROLL_MASK);
-        scroller.connect_scroll_event(|scroller, event| {
-            let (dx, dy) = match event.direction() {
-                gdk::ScrollDirection::Up | gdk::ScrollDirection::Left => (0.0, -1.0),
-                gdk::ScrollDirection::Down | gdk::ScrollDirection::Right => (0.0, 1.0),
-                _ => event.delta(),
-            };
-            let position = scroller.hadjustment();
-            position.set_value(position.value() + (dx + dy) * 60.0);
-            glib::Propagation::Stop
-        });
+        let scroller = sideways_scroller(&items_box);
         strip.pack_start(&scroller, false, true, 0);
         let new_tab = icon_pill(Icon::Plus, "New tab (Ctrl+T)");
         strip.pack_start(&new_tab, false, false, 0);
