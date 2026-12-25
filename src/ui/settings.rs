@@ -11,6 +11,7 @@ pub enum SettingChange {
     StartMinimized(bool),
     CloseToTray(bool),
     MinimizeToTray(bool),
+    KeepAllWorkspacesLoaded(bool),
 }
 
 pub fn open_settings_dialog(
@@ -96,6 +97,21 @@ pub fn open_settings_dialog(
     tray_note.set_max_width_chars(50);
     tray_note.style_context().add_class("header-subtitle");
     general.pack_start(&tray_note, false, false, 0);
+
+    add_switch(
+        "Keep all workspaces loaded",
+        settings.keep_all_workspaces_loaded,
+        SettingChange::KeepAllWorkspacesLoaded,
+    );
+    let loading_note = gtk::Label::new(Some(
+        "When off, a workspace loads when you open it. Unread counts then miss workspaces you \
+         have not opened yet.",
+    ));
+    loading_note.set_xalign(0.0);
+    loading_note.set_line_wrap(true);
+    loading_note.set_max_width_chars(50);
+    loading_note.style_context().add_class("header-subtitle");
+    general.pack_start(&loading_note, false, false, 0);
     general.pack_start(&error_label, false, false, 0);
 
     let stack = gtk::Stack::new();

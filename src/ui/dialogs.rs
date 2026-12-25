@@ -1,15 +1,23 @@
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
+use gtk::cairo;
 use gtk::prelude::*;
 
 use crate::domain::catalog::SERVICE_CATALOG;
 use crate::domain::types::{
-    derive_initials, normalize_service_url, ServiceItem, Workspace, WORKSPACE_COLORS,
-    WORKSPACE_ICONS,
+    derive_initials, normalize_service_url, ServiceItem, ServiceOptions, Workspace,
+    WORKSPACE_COLORS, WORKSPACE_ICONS,
 };
-use crate::ui::favicon::{apply_inline_css, build_color_dot, sanitize_css_color};
+use crate::ui::favicon::{
+    apply_inline_css, build_color_dot, build_favicon_area, icon_surface, read_icon_file,
+    sanitize_css_color, IconChange, ICON_FILE_HINT,
+};
 use crate::ui::icons::{build_icon, workspace_icon};
+use crate::ui::webviews::accepts_user_agent;
+
+const URL_PLACEHOLDER: &str = "app.slack.com/client";
 
 pub struct ServiceFormResult {
     pub name: String,
@@ -18,10 +26,17 @@ pub struct ServiceFormResult {
     pub color: String,
     pub initials: String,
     pub muted: bool,
+    pub options: ServiceOptions,
+    pub icon: IconChange,
+}
+
+pub struct EditedService<'a> {
+    pub service: &'a ServiceItem,
+    pub custom_icon: Option<cairo::Surface>,
 }
 
 pub enum ServiceDialogAction {
-    Save(ServiceFormResult),
+    Save(Box<ServiceFormResult>),
     Delete,
 }
 
@@ -79,15 +94,248 @@ pub fn open_confirm_dialog(
     cancel_btn.grab_focus();
 }
 
+fn field_column(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let label = gtk::Label::new(Some(title));
+    label.set_halign(gtk::Align::Start);
+    label.style_context().add_class("field-label");
+    label.set_mnemonic_widget(Some(field));
+    column.pack_start(&label, false, false, 0);
+    column
+}
+
+fn note(text: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_line_wrap(true);
+    label.set_max_width_chars(60);
+    label.style_context().add_class("header-subtitle");
+    label
+}
+
+/// The second tab of the edit dialog.
+struct OptionFields {
+    page: gtk::Box,
+    enabled: gtk::CheckButton,
+    muted: gtk::CheckButton,
+    notifications: gtk::CheckButton,
+    show_unread_count: gtk::CheckButton,
+    show_activity_dot: gtk::CheckButton,
+    user_agent: gtk::Entry,
+    custom_css: gtk::TextView,
+    custom_js: gtk::TextView,
+}
+
+impl OptionFields {
+    fn new(service: &ServiceItem) -> Self {
+        let options = &service.options;
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 12);
+
+        let checks = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let add_check = |label: &str, tooltip: &str, active: bool| {
+            let check = gtk::CheckButton::with_label(label);
+            check.set_tooltip_text(Some(tooltip));
+            check.set_halign(gtk::Align::Start);
+            check.set_active(active);
+            checks.pack_start(&check, false, false, 0);
+            check
+        };
+        let enabled = add_check(
+            "Enabled",
+            "A disabled service is not loaded. Its data and logins are kept.",
+            options.enabled,
+        );
+        let muted = add_check("Mute audio", "Silence the sound of this service", service.muted);
+        let notifications = add_check(
+            "Allow notifications",
+            "Let this service show desktop notifications",
+            options.notifications,
+        );
+        let show_unread_count = add_check(
+            "Show unread count",
+            "Show how many messages are unread",
+            options.show_unread_count,
+        );
+        let show_activity_dot = add_check(
+            "Show activity dot",
+            "Show a dot for new activity when there is no count to show",
+            options.show_activity_dot,
+        );
+        page.pack_start(&checks, false, false, 0);
+
+        let user_agent = gtk::Entry::new();
+        user_agent.set_placeholder_text(Some("Default"));
+        user_agent.set_text(&options.user_agent);
+        user_agent.set_tooltip_text(Some("How the browser names itself. Empty for the default."));
+        let agent_column = field_column("User agent", &user_agent);
+        agent_column.pack_start(&user_agent, false, false, 0);
+        page.pack_start(&agent_column, false, false, 0);
+
+        let add_code = |title: &str, tooltip: &str, code: &str, warning: Option<&str>| {
+            let text = gtk::TextView::new();
+            text.set_monospace(true);
+            text.set_accepts_tab(false);
+            text.set_tooltip_text(Some(tooltip));
+            if let Some(buffer) = text.buffer() {
+                buffer.set_text(code);
+            }
+            let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+            scroll.set_min_content_height(76);
+            scroll.style_context().add_class("code-field");
+            scroll.add(&text);
+            let column = field_column(title, &text);
+            if let Some(warning) = warning {
+                column.pack_start(&note(warning), false, false, 0);
+            }
+            column.pack_start(&scroll, false, false, 0);
+            page.pack_start(&column, false, false, 0);
+            text
+        };
+        let custom_css = add_code("Custom CSS", "Styles added to the page", &options.custom_css, None);
+        let custom_js = add_code(
+            "Custom JavaScript",
+            "Runs after the page has loaded",
+            &options.custom_js,
+            Some(
+                "Scripts can read everything on the page, including messages and what you type. \
+                 Only paste code you trust.",
+            ),
+        );
+
+        Self {
+            page,
+            enabled,
+            muted,
+            notifications,
+            show_unread_count,
+            show_activity_dot,
+            user_agent,
+            custom_css,
+            custom_js,
+        }
+    }
+
+    fn read(&self) -> ServiceOptions {
+        let code = |view: &gtk::TextView| {
+            let text = view.buffer().and_then(|buffer| {
+                let (start, end) = buffer.bounds();
+                buffer.text(&start, &end, true)
+            });
+            text.map(|text| text.to_string()).unwrap_or_default()
+        };
+        ServiceOptions {
+            enabled: self.enabled.is_active(),
+            notifications: self.notifications.is_active(),
+            show_unread_count: self.show_unread_count.is_active(),
+            show_activity_dot: self.show_activity_dot.is_active(),
+            user_agent: self.user_agent.text().to_string(),
+            custom_css: code(&self.custom_css),
+            custom_js: code(&self.custom_js),
+            ..ServiceOptions::default()
+        }
+        .sanitized()
+    }
+}
+
+fn pick_icon_file(button: &gtk::Button) -> Option<PathBuf> {
+    let window = button.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
+    let chooser = gtk::FileChooserNative::new(
+        Some("Choose an icon"),
+        window.as_ref(),
+        gtk::FileChooserAction::Open,
+        Some("Choose"),
+        Some("Cancel"),
+    );
+    let images = gtk::FileFilter::new();
+    images.set_name(Some("PNG and SVG images"));
+    images.add_mime_type("image/png");
+    images.add_mime_type("image/svg+xml");
+    chooser.add_filter(images);
+    let accepted = chooser.run() == gtk::ResponseType::Accept;
+    let path = chooser.filename().filter(|_| accepted);
+    chooser.destroy();
+    path
+}
+
+fn build_icon_field(
+    current: Option<cairo::Surface>,
+    change: &Rc<RefCell<IconChange>>,
+    error_label: &gtk::Label,
+) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let preview = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    preview.set_no_show_all(true);
+    let choose = gtk::Button::with_label("Choose file…");
+    choose.set_tooltip_text(Some("Choose a PNG or SVG file"));
+    choose.style_context().add_class("btn-secondary");
+    let remove = gtk::Button::with_label("Remove");
+    remove.set_tooltip_text(Some("Use the icon of the website again"));
+    remove.style_context().add_class("btn-secondary");
+
+    let show_preview = {
+        let preview = preview.clone();
+        let remove = remove.clone();
+        move |icon: Option<cairo::Surface>| {
+            for child in preview.children() {
+                preview.remove(&child);
+            }
+            remove.set_sensitive(icon.is_some());
+            preview.set_visible(icon.is_some());
+            if let Some(surface) = icon {
+                let area = build_favicon_area(surface, 24);
+                area.show();
+                preview.pack_start(&area, false, false, 0);
+            }
+        }
+    };
+    show_preview(current);
+    {
+        let show_preview = show_preview.clone();
+        let change = Rc::clone(change);
+        let error_label = error_label.clone();
+        choose.connect_clicked(move |button| {
+            let Some(path) = pick_icon_file(button) else {
+                return;
+            };
+            if let Some(icon) = read_icon_file(&path) {
+                error_label.hide();
+                show_preview(icon_surface(&icon));
+                change.replace(IconChange::Set(icon));
+            } else {
+                error_label.set_text(ICON_FILE_HINT);
+                error_label.show();
+            }
+        });
+    }
+    {
+        let change = Rc::clone(change);
+        remove.connect_clicked(move |_| {
+            show_preview(None);
+            change.replace(IconChange::Remove);
+        });
+    }
+    row.pack_start(&preview, false, false, 0);
+    row.pack_start(&choose, false, false, 0);
+    row.pack_start(&remove, false, false, 0);
+
+    let column = field_column("Icon", &choose);
+    column.pack_start(&row, false, false, 0);
+    column
+}
+
 pub fn open_service_dialog(
     parent: &gtk::ApplicationWindow,
-    existing: Option<&ServiceItem>,
+    existing: Option<EditedService<'_>>,
     prefill_name: Option<&str>,
     prefill_url: Option<&str>,
     workspaces: &[Workspace],
     active_workspace_id: &str,
     on_done: impl Fn(ServiceDialogAction) + 'static,
 ) {
+    let (existing, custom_icon) = match existing {
+        Some(edited) => (Some(edited.service), edited.custom_icon),
+        None => (None, None),
+    };
     let is_edit = existing.is_some();
     let title = if let Some(svc) = existing {
         format!("Edit {}", svc.name)
@@ -101,16 +349,35 @@ pub fn open_service_dialog(
         gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
         &[],
     );
-    dialog.set_default_size(520, if is_edit { 420 } else { 520 });
+    dialog.set_default_size(if is_edit { 520 } else { 640 }, -1);
     dialog.set_resizable(false);
     if parent.style_context().has_class("theme-dark") {
         dialog.style_context().add_class("theme-dark");
     }
 
     let content = dialog.content_area();
+    let dialog_body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    dialog_body.style_context().add_class("dialog-body");
+    content.pack_start(&dialog_body, true, true, 0);
+
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    body.style_context().add_class("dialog-body");
-    content.add(&body);
+    let option_fields = existing.map(OptionFields::new);
+    let pages = gtk::Stack::new();
+    pages.add_titled(&body, "general", "General");
+    if let Some(fields) = &option_fields {
+        pages.add_titled(&fields.page, "options", "Options");
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_halign(gtk::Align::Center);
+        switcher.set_stack(Some(&pages));
+        dialog_body.pack_start(&switcher, false, false, 0);
+    }
+    // The whole dialog has to fit a window or screen that is 600 pixels high.
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_max_content_height(if is_edit { 360 } else { 420 });
+    scroll.add(&pages);
+    dialog_body.pack_start(&scroll, true, true, 0);
 
     let selected_color = Rc::new(RefCell::new(
         existing
@@ -134,7 +401,7 @@ pub fn open_service_dialog(
     initials_entry.set_text(existing.map(|s| s.initials.as_str()).unwrap_or(""));
 
     let url_entry = gtk::Entry::new();
-    url_entry.set_placeholder_text(Some("app.slack.com/client"));
+    url_entry.set_placeholder_text(Some(URL_PLACEHOLDER));
     url_entry.set_text(
         existing
             .map(|s| s.url.as_str())
@@ -167,7 +434,7 @@ pub fn open_service_dialog(
         let grid = gtk::FlowBox::new();
         grid.set_selection_mode(gtk::SelectionMode::None);
         grid.set_max_children_per_line(4);
-        grid.set_min_children_per_line(3);
+        grid.set_min_children_per_line(4);
         grid.set_column_spacing(6);
         grid.set_row_spacing(6);
 
@@ -196,6 +463,13 @@ pub fn open_service_dialog(
                 }
                 *selected_color.borrow_mut() = preset.color.to_string();
                 refresh_swatches();
+                if preset.is_self_hosted() {
+                    let hint = format!("Address of your {} server", preset.name);
+                    url_entry.set_placeholder_text(Some(&hint));
+                    url_entry.grab_focus();
+                } else {
+                    url_entry.set_placeholder_text(Some(URL_PLACEHOLDER));
+                }
             });
             grid.add(&btn);
         }
@@ -275,12 +549,6 @@ pub fn open_service_dialog(
     color_col.pack_start(&swatch_row, false, false, 0);
     body.pack_start(&color_col, false, false, 0);
 
-    let mute_check = gtk::CheckButton::with_label("Mute audio for this service");
-    mute_check.set_active(existing.is_some_and(|s| s.muted));
-    if is_edit {
-        body.pack_start(&mute_check, false, false, 0);
-    }
-
     let error_label = gtk::Label::new(None);
     error_label.set_halign(gtk::Align::Start);
     error_label.set_xalign(0.0);
@@ -288,7 +556,13 @@ pub fn open_service_dialog(
     error_label.style_context().add_class("error-banner");
     error_label.set_no_show_all(true);
     error_label.hide();
-    body.pack_start(&error_label, false, false, 0);
+    dialog_body.pack_start(&error_label, false, false, 0);
+
+    let icon_change = Rc::new(RefCell::new(IconChange::Keep));
+    if is_edit {
+        let icon_field = build_icon_field(custom_icon, &icon_change, &error_label);
+        body.pack_start(&icon_field, false, false, 0);
+    }
 
     // Footer buttons.
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -333,7 +607,6 @@ pub fn open_service_dialog(
         let url_entry = url_entry.clone();
         let ws_combo = ws_combo.clone();
         let selected_color = Rc::clone(&selected_color);
-        let mute_check = mute_check.clone();
         let error_label = error_label.clone();
         let fallback_ws = default_ws_id.to_string();
         let on_done = Rc::clone(&on_done);
@@ -354,6 +627,12 @@ pub fn open_service_dialog(
                     return;
                 }
             };
+            let options = option_fields.as_ref().map(OptionFields::read).unwrap_or_default();
+            if !options.user_agent.is_empty() && !accepts_user_agent(&options.user_agent) {
+                error_label.set_text("This user agent is not valid. Leave it empty for the default.");
+                error_label.show();
+                return;
+            }
             let raw_initials = initials_entry.text();
             let initials = if raw_initials.trim().is_empty() {
                 derive_initials(&name)
@@ -369,14 +648,16 @@ pub fn open_service_dialog(
                 .active_id()
                 .map(|id| id.to_string())
                 .unwrap_or_else(|| fallback_ws.clone());
-            on_done(ServiceDialogAction::Save(ServiceFormResult {
+            on_done(ServiceDialogAction::Save(Box::new(ServiceFormResult {
                 name,
                 url: normalized_url,
                 workspace_id,
                 color: selected_color.borrow().clone(),
                 initials,
-                muted: mute_check.is_active(),
-            }));
+                muted: option_fields.as_ref().is_some_and(|fields| fields.muted.is_active()),
+                options,
+                icon: icon_change.take(),
+            })));
             if let Some(d) = dialog_weak.upgrade() {
                 d.close();
             }
@@ -390,7 +671,7 @@ pub fn open_service_dialog(
 
     footer.pack_end(&save_btn, false, false, 0);
     footer.pack_end(&cancel_btn, false, false, 0);
-    body.pack_start(&footer, false, false, 0);
+    dialog_body.pack_start(&footer, false, false, 0);
 
     dialog.show_all();
     dialog.present();

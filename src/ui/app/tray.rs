@@ -110,7 +110,9 @@ impl AppController {
     fn tray_snapshot(&self) -> TraySnapshot {
         let runtime = self.pool.runtime_snapshot();
         let services = self.state.services.iter();
-        let badge = total_badge(services.filter_map(|s| Some(runtime.get(&s.id)?.badge)));
+        let badge = total_badge(services.filter_map(|s| {
+            Some(s.options.visible_badge(runtime.get(&s.id)?.badge))
+        }));
         let workspaces = self.state.workspaces.iter();
         TraySnapshot {
             unread: badge.direct,

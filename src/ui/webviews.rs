@@ -12,14 +12,18 @@ use gtk::prelude::*;
 use webkit2gtk::{
     CookieManagerExt, CookiePersistentStorage, LoadEvent, NavigationPolicyDecision,
     NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt,
-    WebContext, WebContextExt, WebView, WebViewExt, WebsiteDataManager, WebsiteDataManagerExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+    UserStyleLevel, UserStyleSheet, WebContext, WebContextExt, WebView, WebViewExt,
+    WebsiteDataManager, WebsiteDataManagerExt,
 };
 
 use crate::domain::badge::parse_title_badge;
 use crate::domain::types::{
-    is_allowed_webview_uri, is_safe_external_url, ServiceItem, ServiceRuntime, ShellCommand,
+    is_allowed_webview_uri, is_safe_external_url, ServiceItem, ServiceOptions, ServiceRuntime,
+    ShellCommand, ZoomStep,
 };
 use crate::persistence::StateStore;
+use crate::ui::favicon::{decode_icon, icon_surface, IconChange};
 
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
@@ -38,6 +42,7 @@ pub struct WebViewPool {
     views: HashMap<String, WebView>,
     popouts: HashMap<String, gtk::Window>,
     favicons: HashMap<String, cairo::Surface>,
+    custom_icons: HashMap<String, cairo::Surface>,
     runtime: Rc<RefCell<HashMap<String, ServiceRuntime>>>,
     detaching_popouts: Rc<RefCell<HashMap<String, bool>>>,
 }
@@ -50,6 +55,7 @@ impl WebViewPool {
             views: HashMap::new(),
             popouts: HashMap::new(),
             favicons: HashMap::new(),
+            custom_icons: HashMap::new(),
             runtime: Rc::new(RefCell::new(HashMap::new())),
             detaching_popouts: Rc::new(RefCell::new(HashMap::new())),
         }
@@ -60,11 +66,39 @@ impl WebViewPool {
     }
 
     pub fn favicon_for(&self, service_id: &str) -> Option<cairo::Surface> {
-        self.favicons.get(service_id).cloned()
+        self.custom_icon(service_id).or_else(|| self.favicons.get(service_id).cloned())
+    }
+
+    pub fn custom_icon(&self, service_id: &str) -> Option<cairo::Surface> {
+        self.custom_icons.get(service_id).cloned()
+    }
+
+    /// Reads the icon the user chose, after a start or a change.
+    pub fn load_custom_icon(&mut self, service_id: &str) {
+        let icon = self.store.read_icon(service_id).ok().and_then(|raw| decode_icon(&raw));
+        match icon.as_ref().and_then(icon_surface) {
+            Some(surface) => self.custom_icons.insert(service_id.to_string(), surface),
+            None => self.custom_icons.remove(service_id),
+        };
+    }
+
+    pub fn change_icon(&mut self, service_id: &str, change: IconChange) -> std::io::Result<()> {
+        match change {
+            IconChange::Keep => return Ok(()),
+            IconChange::Remove => self.store.remove_icon(service_id)?,
+            IconChange::Set(icon) => {
+                let png = icon.save_to_bufferv("png", &[]).map_err(std::io::Error::other)?;
+                self.store.save_icon(service_id, &png)?;
+            }
+        }
+        self.load_custom_icon(service_id);
+        Ok(())
     }
 
     pub fn favicons_snapshot(&self) -> HashMap<String, cairo::Surface> {
-        self.favicons.clone()
+        let mut icons = self.favicons.clone();
+        icons.extend(self.custom_icons.clone());
+        icons
     }
 
     pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
@@ -111,6 +145,8 @@ impl WebViewPool {
             settings.set_enable_media_stream(true);
             settings.set_enable_developer_extras(true);
         }
+        view.set_zoom_level(zoom_level(&service.options));
+        apply_page_options(&view, &service.options);
 
         // Seed runtime entry.
         self.runtime.borrow_mut().insert(
@@ -261,7 +297,7 @@ impl WebViewPool {
         Self::detach_widget(view.upcast_ref::<gtk::Widget>());
 
         let win = gtk::Window::new(gtk::WindowType::Toplevel);
-        win.set_title(&service.name);
+        win.set_title(&popout_title(service));
         win.set_default_size(1100, 760);
         win.set_size_request(520, 400);
         win.add(&view);
@@ -341,6 +377,7 @@ impl WebViewPool {
             glib::ControlFlow::Break
         });
         self.favicons.remove(service_id);
+        self.custom_icons.remove(service_id);
         self.runtime.borrow_mut().remove(service_id);
     }
 
@@ -368,14 +405,34 @@ impl WebViewPool {
         }
     }
 
-    pub fn update_title_and_url(&self, service: &ServiceItem, previous_url: &str) {
+    pub fn set_zoom(&self, service: &ServiceItem) {
         if let Some(win) = self.popouts.get(&service.id) {
-            win.set_title(&service.name);
+            win.set_title(&popout_title(service));
+        }
+        if let Some(view) = self.views.get(&service.id) {
+            view.set_zoom_level(zoom_level(&service.options));
+        }
+    }
+
+    /// The service whose page has the keyboard focus, in any window.
+    pub fn focused_service(&self) -> Option<String> {
+        self.views.iter().find(|(_, view)| view.has_focus()).map(|(id, _)| id.clone())
+    }
+
+    pub fn apply_edit(&self, service: &ServiceItem, previous: &ServiceItem) {
+        if let Some(win) = self.popouts.get(&service.id) {
+            win.set_title(&popout_title(service));
         }
         if let Some(view) = self.views.get(&service.id) {
             view.set_is_muted(service.muted);
-            if service.url != previous_url {
+            let reload = service.options.needs_reload(&previous.options);
+            if reload {
+                apply_page_options(view, &service.options);
+            }
+            if service.url != previous.url {
                 view.load_uri(&service.url);
+            } else if reload {
+                view.reload();
             }
         }
     }
@@ -390,6 +447,46 @@ impl WebViewPool {
             drop(view);
         }
     }
+}
+
+fn zoom_level(options: &ServiceOptions) -> f64 {
+    f64::from(options.zoom_percent) / 100.0
+}
+
+/// Pop-outs have no header strip, so their title tells the zoom.
+fn popout_title(service: &ServiceItem) -> String {
+    match service.options.zoom_percent {
+        100 => service.name.clone(),
+        percent => format!("{} ({percent}%)", service.name),
+    }
+}
+
+/// Sets the options that a page only takes up when it loads.
+fn apply_page_options(view: &WebView, options: &ServiceOptions) {
+    if let Some(settings) = WebViewExt::settings(view) {
+        settings.set_user_agent(Some(options.user_agent.as_str()).filter(|agent| !agent.is_empty()));
+    }
+    let Some(content) = view.user_content_manager() else {
+        return;
+    };
+    content.remove_all_style_sheets();
+    content.remove_all_scripts();
+    let frames = UserContentInjectedFrames::TopFrame;
+    if !options.custom_css.trim().is_empty() {
+        let level = UserStyleLevel::Author;
+        content.add_style_sheet(&UserStyleSheet::new(&options.custom_css, frames, level, &[], &[]));
+    }
+    if !options.custom_js.trim().is_empty() {
+        let time = UserScriptInjectionTime::End;
+        content.add_script(&UserScript::new(&options.custom_js, frames, time, &[], &[]));
+    }
+}
+
+/// WebKit ignores a user agent that does not follow the header grammar.
+pub fn accepts_user_agent(agent: &str) -> bool {
+    let settings = webkit2gtk::Settings::new();
+    settings.set_user_agent(Some(agent));
+    settings.user_agent().is_some_and(|used| used == agent)
 }
 
 pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
@@ -409,6 +506,9 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
         (Some('\\'), false) => Some(ShellCommand::ToggleSplit),
         (Some('o'), true) => Some(ShellCommand::PopoutActive),
         (Some('r'), false) => Some(ShellCommand::ReloadActive),
+        (Some('+' | '='), _) => Some(ShellCommand::Zoom(ZoomStep::In)),
+        (Some('-'), _) => Some(ShellCommand::Zoom(ZoomStep::Out)),
+        (Some('0'), _) => Some(ShellCommand::Zoom(ZoomStep::Reset)),
         (Some(digit @ '1'..='9'), false) => {
             Some(ShellCommand::SwitchIndex((digit as u8 - b'1') as usize))
         }

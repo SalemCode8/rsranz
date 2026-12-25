@@ -6,7 +6,7 @@ use gtk::prelude::*;
 
 use super::{show_window, AppController};
 use crate::domain::magic_bar::{MagicBarAction, MagicBarItem};
-use crate::domain::types::ShellCommand;
+use crate::domain::types::{ShellCommand, ZoomStep};
 use crate::platform::uri::{parse_link, LinkRequest};
 use crate::ui::magic_bar::open_magic_bar;
 
@@ -83,6 +83,32 @@ impl AppController {
         ctrl.borrow_mut().magic_bar_win = Some(mb_win);
     }
 
+    pub(super) fn toggle_service_enabled(&mut self, service_id: &str) {
+        let enabled = !self.state.is_enabled(service_id);
+        if self.state.set_service_enabled(service_id, enabled).is_ok() {
+            if !enabled {
+                self.pool.hibernate(service_id);
+            }
+            self.save_and_render();
+        }
+    }
+
+    /// Zooms the page that has the focus, or the active one while the shell has it.
+    fn zoom_focused(&mut self, step: ZoomStep) {
+        let focused = self.pool.focused_service().or_else(|| self.state.active_service_id.clone());
+        let Some(id) = focused.filter(|id| self.pool.is_loaded(id)) else {
+            return;
+        };
+        if self.state.zoom_service(&id, step).is_err() {
+            return;
+        }
+        if let Some(service) = self.state.services.iter().find(|s| s.id == id) {
+            self.pool.set_zoom(service);
+        }
+        self.persist();
+        self.render_header();
+    }
+
     fn execute_magic_bar_item(ctrl: &Rc<RefCell<Self>>, item: MagicBarItem) {
         ctrl.borrow_mut().record_recent(item.id);
         match item.action {
@@ -150,9 +176,10 @@ impl AppController {
                 let mut c = ctrl.borrow_mut();
                 let svc = c.state.services.iter().find(|s| s.id == svc_id).cloned();
                 if let Some(s) = svc {
-                    let _ = c.state.popout_service(&svc_id);
-                    c.pool.popout(&s);
-                    c.save_and_render();
+                    if c.state.popout_service(&svc_id).is_ok() {
+                        c.pool.popout(&s);
+                        c.save_and_render();
+                    }
                 }
             }
             MagicBarAction::BringBackService(svc_id) => {
@@ -188,6 +215,9 @@ impl AppController {
                     c.save_and_render();
                 }
             }
+            MagicBarAction::ToggleEnabled(svc_id) => {
+                ctrl.borrow_mut().toggle_service_enabled(&svc_id);
+            }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
             MagicBarAction::ToggleTheme => {
@@ -215,7 +245,11 @@ impl AppController {
                             .state
                             .services_in_workspace(&c.state.active_workspace_id)
                             .into_iter()
-                            .find(|s| s.id != active.id && !c.state.is_popped_out(&s.id))
+                            .find(|s| {
+                                s.id != active.id
+                                    && s.options.enabled
+                                    && !c.state.is_popped_out(&s.id)
+                            })
                             .map(|s| s.id.clone());
                         if let Some(partner_id) = partner {
                             let _ = c.state.enable_split(&active.id, &partner_id, None);
@@ -230,8 +264,7 @@ impl AppController {
                     if c.state.is_popped_out(&active.id) {
                         c.pool.bring_back(&active.id);
                         c.state.bring_back_service(&active.id);
-                    } else {
-                        let _ = c.state.popout_service(&active.id);
+                    } else if c.state.popout_service(&active.id).is_ok() {
                         c.pool.popout(&active);
                     }
                     c.save_and_render();
@@ -243,6 +276,7 @@ impl AppController {
                     c.pool.reload(id);
                 }
             }
+            ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),
             ShellCommand::SwitchIndex(index) => {
                 let mut c = ctrl.borrow_mut();
                 let target = c

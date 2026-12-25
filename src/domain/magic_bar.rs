@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use super::types::{hostname_of, normalize_service_url, AppState, ServiceRuntime, ThemeMode};
+use super::types::{
+    hostname_of, normalize_service_url, AppState, BadgeCounts, ServiceRuntime, ThemeMode,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MagicBarMode {
@@ -41,6 +43,7 @@ pub enum MagicBarAction {
     WakeService(String),
     HibernateInactive,
     ToggleMute(String),
+    ToggleEnabled(String),
     ReloadService(String),
     ToggleTheme,
     OpenSettings,
@@ -235,10 +238,13 @@ pub fn build_magic_bar_items(
                 .get(service.workspace_id.as_str())
                 .map_or("Workspace", |ws| ws.name.as_str());
             let meta = runtime.get(&service.id);
-            let direct = meta.map_or(0, |m| m.badge.direct);
-            let indirect = meta.is_some_and(|m| m.badge.indirect);
+            let BadgeCounts { direct, indirect } = service
+                .options
+                .visible_badge(meta.map(|m| m.badge).unwrap_or_default());
 
-            let status_tag = if state.is_popped_out(&service.id) {
+            let status_tag = if !service.options.enabled {
+                Some("Disabled".to_string())
+            } else if state.is_popped_out(&service.id) {
                 Some("Detached".to_string())
             } else if state.is_hibernated(&service.id) {
                 Some("Hibernated".to_string())
@@ -403,6 +409,7 @@ pub fn build_magic_bar_items(
     if let Some(active) = active_svc {
         let is_popped = state.is_popped_out(&active.id);
         let is_hibernated = state.is_hibernated(&active.id);
+        let enabled = active.options.enabled;
 
         action_items.push(MagicBarItem {
             id: "act:edit-service".to_string(),
@@ -423,7 +430,34 @@ pub fn build_magic_bar_items(
             action: MagicBarAction::EditService(active.id.clone()),
         });
 
-        if !is_hibernated {
+        action_items.push(MagicBarItem {
+            id: "act:toggle-enabled".to_string(),
+            group: MagicBarGroup::Actions,
+            title: if enabled {
+                format!("Disable {}", active.name)
+            } else {
+                format!("Enable {}", active.name)
+            },
+            subtitle: if enabled {
+                "Unload it and keep its data and logins".to_string()
+            } else {
+                "Load this service again".to_string()
+            },
+            keywords: vec![
+                "enable".to_string(),
+                "disable".to_string(),
+                "turn off".to_string(),
+                active.name.clone(),
+            ],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: None,
+            status_tag: None,
+            action: MagicBarAction::ToggleEnabled(active.id.clone()),
+        });
+
+        if enabled && !is_hibernated {
             action_items.push(MagicBarItem {
                 id: "act:reload-service".to_string(),
                 group: MagicBarGroup::Actions,
@@ -497,7 +531,7 @@ pub fn build_magic_bar_items(
                 status_tag: None,
                 action: MagicBarAction::BringBackService(active.id.clone()),
             });
-        } else {
+        } else if enabled {
             action_items.push(MagicBarItem {
                 id: "act:popout".to_string(),
                 group: MagicBarGroup::Actions,
@@ -513,8 +547,8 @@ pub fn build_magic_bar_items(
             });
         }
 
-        action_items.push(if is_hibernated {
-            MagicBarItem {
+        if is_hibernated {
+            action_items.push(MagicBarItem {
                 id: "act:wake-service".to_string(),
                 group: MagicBarGroup::Actions,
                 title: format!("Wake {}", active.name),
@@ -526,9 +560,9 @@ pub fn build_magic_bar_items(
                 shortcut: None,
                 status_tag: None,
                 action: MagicBarAction::WakeService(active.id.clone()),
-            }
-        } else {
-            MagicBarItem {
+            });
+        } else if enabled {
+            action_items.push(MagicBarItem {
                 id: "act:hibernate-service".to_string(),
                 group: MagicBarGroup::Actions,
                 title: format!("Hibernate {}", active.name),
@@ -545,13 +579,15 @@ pub fn build_magic_bar_items(
                 shortcut: None,
                 status_tag: None,
                 action: MagicBarAction::HibernateService(active.id.clone()),
-            }
-        });
+            });
+        }
 
-        if !state.split.enabled && !is_popped {
+        if enabled && !state.split.enabled && !is_popped {
             for partner in ws_services
                 .iter()
-                .filter(|c| c.id != active.id && !state.is_popped_out(&c.id))
+                .filter(|c| {
+                    c.id != active.id && c.options.enabled && !state.is_popped_out(&c.id)
+                })
             {
                 action_items.push(MagicBarItem {
                     id: format!("act:split-with:{}", partner.id),
@@ -610,7 +646,8 @@ pub fn build_magic_bar_items(
     let eligible_idle = ws_services
         .iter()
         .filter(|s| {
-            state.active_service_id.as_deref() != Some(s.id.as_str())
+            s.options.enabled
+                && state.active_service_id.as_deref() != Some(s.id.as_str())
                 && !state.split_involves(&s.id)
                 && !state.is_popped_out(&s.id)
                 && !state.is_hibernated(&s.id)
@@ -774,7 +811,8 @@ pub fn build_magic_bar_items(
             }
             if runtime
                 .get(svc_id)
-                .is_some_and(|m| m.badge.direct > 0 || m.badge.indirect)
+                .zip(state.services.iter().find(|s| s.id == *svc_id))
+                .is_some_and(|(m, s)| s.options.visible_badge(m.badge) != BadgeCounts::default())
             {
                 boost += 6;
             }
@@ -797,7 +835,7 @@ pub fn build_magic_bar_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::types::{BadgeCounts, ServiceRuntime};
+    use crate::domain::types::ServiceRuntime;
 
     fn seq_id() -> impl FnMut() -> String {
         let mut n = 0usize;
@@ -897,6 +935,45 @@ mod tests {
         assert!(split_res.items.iter().any(|i| i.id == "act:swap-split"));
         assert!(split_res.items.iter().any(|i| i.id == "act:disable-split"));
         assert!(!split_res.items.iter().any(|i| i.id == "act:hibernate-inactive"));
+    }
+
+    #[test]
+    fn a_disabled_service_offers_enabling_and_nothing_that_would_load_it() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let mail = state
+            .create_service("Mail", "mail.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let chat = state
+            .create_service("Chat", "chat.example.com", None, "", "", false, &mut make_id)
+            .unwrap();
+        state.set_service_enabled(&chat, false).unwrap();
+        let unread = ServiceRuntime {
+            badge: BadgeCounts { direct: 5, indirect: false },
+            ..ServiceRuntime::default()
+        };
+        let runtime = HashMap::from([(chat.clone(), unread)]);
+        let ids = |state: &AppState, query: &str| -> Vec<String> {
+            let items = build_magic_bar_items(state, &runtime, &[], query).items;
+            items.into_iter().map(|i| i.id).collect()
+        };
+
+        let services = build_magic_bar_items(&state, &runtime, &[], "@chat").items;
+        assert_eq!(services[0].status_tag.as_deref(), Some("Disabled"));
+        assert_eq!(services[0].badge, None);
+        let actions = ids(&state, ">");
+        assert!(!actions.contains(&format!("act:split-with:{chat}")));
+        assert!(!actions.contains(&"act:hibernate-inactive".to_string()));
+
+        state.activate_service(&chat).unwrap();
+        let actions = ids(&state, ">");
+        for hidden in ["reload-service", "popout", "hibernate-service", "wake-service"] {
+            assert!(!actions.contains(&format!("act:{hidden}")), "{hidden}");
+        }
+        assert!(!actions.contains(&format!("act:split-with:{mail}")));
+        let toggle = build_magic_bar_items(&state, &runtime, &[], ">enable").items;
+        assert_eq!(toggle[0].title, "Enable Chat");
+        assert_eq!(toggle[0].action, MagicBarAction::ToggleEnabled(chat));
     }
 
     #[test]

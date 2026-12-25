@@ -35,6 +35,12 @@ impl AppController {
             title.style_context().add_class("header-title");
             self.header_box.pack_start(&title, false, false, 0);
 
+            if !service.options.enabled {
+                let chip = gtk::Label::new(Some("Disabled"));
+                chip.style_context().add_class("state-chip");
+                chip.style_context().add_class("is-hibernated");
+                self.header_box.pack_start(&chip, false, false, 0);
+            }
             if self.state.is_popped_out(&service.id) {
                 let chip = gtk::Label::new(Some("Detached"));
                 chip.style_context().add_class("state-chip");
@@ -54,6 +60,21 @@ impl AppController {
             }
             if self.state.split.enabled {
                 let chip = gtk::Label::new(Some("Split view"));
+                chip.style_context().add_class("state-chip");
+                self.header_box.pack_start(&chip, false, false, 0);
+            }
+            let split = self.state.split.enabled;
+            for zoomed in self.state.services.iter().filter(|s| {
+                s.options.zoom_percent != 100
+                    && (s.id == service.id || self.state.split_involves(&s.id))
+            }) {
+                let percent = zoomed.options.zoom_percent;
+                let chip = gtk::Label::new(Some(&if split {
+                    format!("{} {percent}%", zoomed.name)
+                } else {
+                    format!("{percent}%")
+                }));
+                chip.set_tooltip_text(Some("Zoom (Ctrl+0 to reset)"));
                 chip.style_context().add_class("state-chip");
                 self.header_box.pack_start(&chip, false, false, 0);
             }
@@ -78,6 +99,7 @@ impl AppController {
         if let Some(service) = active_service {
             let is_popped = self.state.is_popped_out(&service.id);
             let is_hibernated = self.state.is_hibernated(&service.id);
+            let enabled = service.options.enabled;
 
             let edit_btn = icon_button(Icon::Edit, 14, None, Some("Edit service"));
             edit_btn.style_context().add_class("pill-btn");
@@ -94,7 +116,7 @@ impl AppController {
             let reload_btn = icon_button(Icon::Reload, 14, None, Some("Reload (Ctrl+R)"));
             reload_btn.style_context().add_class("pill-btn");
             reload_btn.style_context().add_class("is-icon");
-            reload_btn.set_sensitive(!is_hibernated);
+            reload_btn.set_sensitive(enabled && !is_hibernated);
             {
                 let ctrl = Rc::clone(&ctrl);
                 let svc_id = service.id.clone();
@@ -115,6 +137,7 @@ impl AppController {
                 Some("Toggle hibernation"),
             );
             hibernate_btn.style_context().add_class("pill-btn");
+            hibernate_btn.set_sensitive(enabled);
             if is_hibernated {
                 hibernate_btn.style_context().add_class("is-active");
             }
@@ -145,6 +168,7 @@ impl AppController {
                 Some("Pop out window (Ctrl+Shift+O)"),
             );
             popout_btn.style_context().add_class("pill-btn");
+            popout_btn.set_sensitive(enabled);
             if is_popped {
                 popout_btn.style_context().add_class("is-active");
             }
@@ -156,8 +180,7 @@ impl AppController {
                     if c.state.is_popped_out(&svc_clone.id) {
                         c.pool.bring_back(&svc_clone.id);
                         c.state.bring_back_service(&svc_clone.id);
-                    } else {
-                        let _ = c.state.popout_service(&svc_clone.id);
+                    } else if c.state.popout_service(&svc_clone.id).is_ok() {
                         c.pool.popout(&svc_clone);
                     }
                     c.save_and_render();
@@ -169,7 +192,11 @@ impl AppController {
                 .state
                 .services_in_workspace(&self.state.active_workspace_id)
                 .into_iter()
-                .filter(|item| item.id != service.id && !self.state.is_popped_out(&item.id))
+                .filter(|item| {
+                    item.id != service.id
+                        && item.options.enabled
+                        && !self.state.is_popped_out(&item.id)
+                })
                 .cloned()
                 .collect();
 
@@ -197,7 +224,7 @@ impl AppController {
                     c.save_and_render();
                 });
             } else {
-                split_btn.set_sensitive(!is_popped && !split_candidates.is_empty());
+                split_btn.set_sensitive(enabled && !is_popped && !split_candidates.is_empty());
                 let ctrl = Rc::clone(&ctrl);
                 let primary_id = service.id.clone();
                 let primary_name = service.name.clone();

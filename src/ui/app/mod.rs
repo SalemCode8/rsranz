@@ -213,7 +213,10 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         },
     };
 
-    let pool = WebViewPool::new(store.clone(), callbacks);
+    let mut pool = WebViewPool::new(store.clone(), callbacks);
+    for service in &initial_state.services {
+        pool.load_custom_icon(&service.id);
+    }
     let controller = Rc::new(RefCell::new(AppController {
         store,
         state: initial_state,
