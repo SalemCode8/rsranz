@@ -168,15 +168,19 @@ impl AppController {
     }
 
     fn hide_window(ctrl: &Rc<RefCell<Self>>) {
-        let window = {
+        let (window, normal) = {
             let mut c = ctrl.borrow_mut();
             // The size of a hidden window is not saved later.
             c.save_geometry();
-            c.window.clone()
+            (c.window.clone(), c.seen_geometry.clone())
         };
         // A window hidden while minimized comes back minimized under awesome.
         window.deiconify();
         window.hide();
+        // The window manager takes the size a window is mapped with as the one to unmaximize to.
+        if let Some(normal) = normal.filter(|geometry| geometry.maximized) {
+            window.resize(normal.width, normal.height);
+        }
     }
 
     /// Returns whether the window was hidden, so that it must not be closed.

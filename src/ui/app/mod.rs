@@ -425,5 +425,9 @@ impl AppController {
         self.render_rail();
         self.render_header();
         self.render_stage();
+        // Unread counts come from page titles, so the services out of sight are loaded too.
+        for service in self.state.awake_services() {
+            self.pool.ensure_view(service);
+        }
     }
 }

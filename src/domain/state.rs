@@ -105,6 +105,10 @@ impl AppState {
         self.hibernated_ids.iter().any(|id| id == service_id)
     }
 
+    pub fn awake_services(&self) -> impl Iterator<Item = &ServiceItem> {
+        self.services.iter().filter(|s| !self.is_hibernated(&s.id))
+    }
+
     pub fn split_involves(&self, service_id: &str) -> bool {
         self.split.enabled
             && (self.split.primary_id.as_deref() == Some(service_id)
@@ -804,6 +808,28 @@ mod tests {
         state.bring_back_service(&chat);
         state.activate_service(&docs).unwrap();
         assert!(!state.is_hibernated(&docs));
+    }
+
+    #[test]
+    fn awake_services_span_all_workspaces_and_skip_hibernated_ones() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let mail = state
+            .create_service("Mail", "mail.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        let chat = state
+            .create_service("Chat", "chat.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        state
+            .create_workspace("Other", "#30B0C7", "code", &mut make_id)
+            .unwrap();
+        let docs = state
+            .create_service("Docs", "docs.example.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        state.hibernate_service(&chat).unwrap();
+
+        let awake: Vec<&str> = state.awake_services().map(|s| s.id.as_str()).collect();
+        assert_eq!(awake, [mail.as_str(), docs.as_str()]);
     }
 
     #[test]
