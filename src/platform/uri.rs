@@ -1,18 +1,51 @@
 use thiserror::Error;
-use url::Url;
+use url::form_urlencoded::byte_serialize;
+use url::{Position, Url};
 
-use crate::domain::types::{normalize_service_url, AppState, DomainError, ServiceItem};
+use crate::domain::types::{hostname_of, normalize_service_url, AppState, DomainError, ServiceItem};
 
 const MAX_LINK_BYTES: usize = 4096;
 const MAX_URL_BYTES: usize = 2048;
 const MAX_NAME_CHARS: usize = 100;
 
-/// What a `switchboard://` link asks for. Any website can send one, so an `Add` may only
-/// pre-fill the "Add service" dialog.
+/// What a link asks for. Any website can send one, so an `Add` may only pre-fill the "Add service"
+/// dialog, and an `App` may only open a page where the user still has to confirm what it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkRequest {
     Open(ServiceRef),
     Add { url: String, name: Option<String> },
+    App(AppLink),
+}
+
+/// An app whose links can open in the service that shows its website.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LinkedApp {
+    pub scheme: &'static str,
+    pub name: &'static str,
+    /// Its services are on this host or below it.
+    host: &'static str,
+}
+
+pub const LINKED_APPS: [LinkedApp; 5] = [
+    LinkedApp { scheme: "whatsapp", name: "WhatsApp", host: "web.whatsapp.com" },
+    LinkedApp { scheme: "tg", name: "Telegram", host: "web.telegram.org" },
+    LinkedApp { scheme: "slack", name: "Slack", host: "slack.com" },
+    LinkedApp { scheme: "discord", name: "Discord", host: "discord.com" },
+    LinkedApp { scheme: "linear", name: "Linear", host: "linear.app" },
+];
+
+/// These only open something, or ask first. Others change a login, a contact or a setting.
+const TELEGRAM_LINKS: [&str; 8] =
+    ["addemoji", "addlist", "addstickers", "join", "message", "msg_url", "privatepost", "resolve"];
+
+/// Others can act at once: `/logout` signs out, and `/auth` signs in to another account.
+const LINEAR_PLACES: [&str; 7] =
+    ["document", "inbox", "initiative", "issue", "project", "team", "view"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLink {
+    pub app: &'static LinkedApp,
+    link: Url,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +59,7 @@ pub enum ServiceRef {
 pub enum LinkError {
     #[error("the link is too long")]
     TooLong,
-    #[error("not a valid switchboard:// link")]
+    #[error("not a valid link of a known kind")]
     Malformed,
     #[error("unknown link action")]
     UnknownAction,
@@ -40,13 +73,16 @@ pub enum LinkError {
     Target(#[from] DomainError),
 }
 
-/// Accepts `switchboard://open?id=…`, `switchboard://open?name=…` and
-/// `switchboard://add?url=…[&name=…]`.
+/// Accepts `switchboard://open?id=…`, `switchboard://open?name=…`,
+/// `switchboard://add?url=…[&name=…]` and the links of `LINKED_APPS`.
 pub fn parse_link(raw: &str) -> Result<LinkRequest, LinkError> {
     if raw.len() > MAX_LINK_BYTES {
         return Err(LinkError::TooLong);
     }
     let link = Url::parse(raw).map_err(|_| LinkError::Malformed)?;
+    if let Some(app) = LINKED_APPS.iter().find(|app| app.scheme == link.scheme()) {
+        return Ok(LinkRequest::App(AppLink { app, link }));
+    }
     if link.scheme() != "switchboard" {
         return Err(LinkError::Malformed);
     }
@@ -78,6 +114,10 @@ pub fn parse_link(raw: &str) -> Result<LinkRequest, LinkError> {
         }
         _ => Err(LinkError::UnknownAction),
     }
+}
+
+pub fn is_app_link(raw: &str) -> bool {
+    matches!(parse_link(raw), Ok(LinkRequest::App(_)))
 }
 
 fn params<const N: usize>(link: &Url, allowed: [&str; N]) -> Result<[Option<String>; N], LinkError> {
@@ -135,6 +175,150 @@ impl ServiceRef {
         let mut active = state.services_in_workspace(&state.active_workspace_id).into_iter();
         active.find(named).or_else(|| state.services.iter().find(named))
     }
+}
+
+fn is_on(host: &str, url: &str) -> bool {
+    let name = hostname_of(url);
+    name.strip_suffix(host).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+impl LinkedApp {
+    fn services<'a>(&self, state: &'a AppState) -> impl Iterator<Item = &'a ServiceItem> {
+        let host = self.host;
+        let services = state.services.iter().filter(|service| service.options.enabled);
+        services.filter(move |service| is_on(host, &service.url))
+    }
+
+    pub fn has_service(&self, state: &AppState) -> bool {
+        self.services(state).next().is_some()
+    }
+}
+
+impl AppLink {
+    fn param(&self, name: &str) -> Option<String> {
+        param_of(&self.link, name)
+    }
+
+    /// The service with the Slack workspace of the link, or else the one the link was clicked in,
+    /// or else one on screen, or else one in the active workspace, or else the first.
+    pub fn service<'a>(
+        &self,
+        state: &'a AppState,
+        source: Option<&str>,
+        shown: impl Fn(&str) -> Option<String>,
+    ) -> Option<&'a ServiceItem> {
+        let team = self.param("team").filter(|_| self.app.scheme == "slack");
+        let stage = state.on_stage();
+        let has_team = |url: &str| team.as_deref().is_some_and(|team| url.split('/').any(|part| part == team));
+        self.app.services(state).min_by_key(|service| {
+            let is_active = state.active_service_id.as_ref() == Some(&service.id);
+            (
+                !has_team(&service.url) && !shown(&service.id).is_some_and(|url| has_team(&url)),
+                source != Some(service.id.as_str()),
+                !is_active,
+                !stage.contains(&service.id),
+                service.workspace_id != state.active_workspace_id,
+            )
+        })
+    }
+
+    /// The page for this link, or none to only show the service. The service has the page `shown`.
+    /// The `nonce` is new for each link.
+    pub fn address(&self, shown: &str, nonce: &str) -> Option<String> {
+        let link = &self.link;
+        let parts = link.host_str().into_iter().chain(link.path().split('/'));
+        let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+        let param = |name: &str| self.param(name);
+        let id = |name: &str| param(name).filter(|id| is_id(id));
+        match (self.app.scheme, parts.as_slice()) {
+            ("whatsapp", ["send"]) => {
+                let mut phone = param("phone").unwrap_or_default();
+                phone.retain(|c| !matches!(c, '+' | '-' | '.' | '(' | ')' | ' '));
+                let phone = Some(phone).filter(|phone| is_number(phone));
+                let fields = [("phone", phone), ("text", param("text"))];
+                let fields = fields.into_iter().filter_map(|(name, value)| {
+                    Some(format!("{name}={}", encoded(&value?)))
+                });
+                let fields = fields.collect::<Vec<_>>().join("&");
+                (!fields.is_empty()).then(|| format!("https://web.whatsapp.com/send/?{fields}"))
+            }
+            ("whatsapp", ["chat"]) => {
+                Some(format!("https://web.whatsapp.com/accept?code={}", id("code")?))
+            }
+            ("tg", [kind]) if TELEGRAM_LINKS.contains(kind) => {
+                let shown = Url::parse(shown).ok().filter(|url| url.host_str() == Some(self.app.host));
+                let account = shown.as_ref().and_then(|url| param_of(url, "account"));
+                let account = account.filter(|id| is_number(id)).map(|id| format!("account={id}"));
+                // Telegram has two versions of its website. This one reads a link only at its start.
+                let is_a = shown.is_some_and(|url| url.path().starts_with("/a/"));
+                let query: Vec<_> = account.into_iter().chain(is_a.then(|| nonce.to_string())).collect();
+                let mark = if query.is_empty() { "" } else { "?" };
+                let page = format!("{}/{mark}{}", if is_a { "a" } else { "k" }, query.join("&"));
+                let link = encoded(without_acting_params(link).as_str());
+                Some(format!("https://web.telegram.org/{page}#?tgaddr={link}"))
+            }
+            ("slack", ["channel"]) => {
+                Some(format!("https://app.slack.com/client/{}/{}", id("team")?, id("id")?))
+            }
+            ("slack", [_]) => Some(format!("https://app.slack.com/client/{}", id("team")?)),
+            ("discord", ["-" | "discord.com", place @ ..] | place) => {
+                let is_place = match place {
+                    ["channels", server, rest @ ..] => {
+                        (is_number(server) || *server == "@me")
+                            && matches!(rest.len(), 1 | 2)
+                            && rest.iter().all(|id| is_number(id))
+                    }
+                    ["invite", code] => is_id(code),
+                    _ => false,
+                };
+                let is_own = shown.starts_with("https://") && is_on(self.app.host, shown);
+                let host = if is_own { hostname_of(shown) } else { self.app.host.to_string() };
+                is_place.then(|| format!("https://{host}/{}", place.join("/")))
+            }
+            ("linear", ["linear.app", ..]) if link.has_host() => {
+                let page = Url::parse(&format!("https://linear.app{}", &link[Position::BeforePath..])).ok()?;
+                // Not the parts of the link: a website reads some paths in another way.
+                let is_place = match page.path_segments()?.collect::<Vec<_>>().as_slice() {
+                    [place, _, ..] if LINEAR_PLACES.contains(place) => true,
+                    ["auth" | "join" | "login" | "logout" | "oauth" | "", ..] => false,
+                    [_, place, ..] => LINEAR_PLACES.contains(place),
+                    _ => false,
+                };
+                is_place.then(|| page.to_string())
+            }
+            _ => None,
+        }
+    }
+}
+
+fn param_of(url: &Url, name: &str) -> Option<String> {
+    let value = url.query_pairs().find(|(key, _)| key == name)?.1.into_owned();
+    Some(value).filter(|value| !value.is_empty())
+}
+
+/// Without a question, Telegram sends the text of `start` to a bot, credits the sender of the link
+/// with `ref`, and uses up the code in `free`.
+fn without_acting_params(link: &Url) -> Url {
+    let acts = |key: &str| matches!(key, "start" | "ref" | "free");
+    let mut link = link.clone();
+    if link.query_pairs().any(|(key, _)| acts(&key)) {
+        let pairs = link.query_pairs().filter(|(key, _)| !acts(key));
+        let kept: Vec<_> = pairs.map(|(key, value)| (key.into_owned(), value.into_owned())).collect();
+        link.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    link
+}
+
+fn encoded(value: &str) -> String {
+    byte_serialize(value.as_bytes()).collect::<String>().replace('+', "%20")
+}
+
+fn is_number(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_id(value: &str) -> bool {
+    value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 #[cfg(test)]
@@ -285,5 +469,227 @@ mod tests {
         assert_eq!(resolve(&state, mail()), Some("a"));
         state.create_workspace("Empty", "", "", || "empty".to_string()).unwrap();
         assert_eq!(resolve(&state, mail()), Some("a"));
+    }
+
+    fn address(raw: &str, shown: &str) -> Option<String> {
+        match parse_link(raw) {
+            Ok(LinkRequest::App(link)) => link.address(shown, "n1"),
+            other => panic!("{raw}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn links_of_apps_lead_to_the_same_place_on_their_websites() {
+        for (link, expected) in [
+            (
+                "whatsapp://send?phone=%2B49%20(30)%201-2&text=a%20b%26c+d%0A%C3%A9%2B",
+                "https://web.whatsapp.com/send/?phone=493012&text=a%20b%26c%20d%0A%C3%A9%2B",
+            ),
+            ("whatsapp://send/?phone=1555", "https://web.whatsapp.com/send/?phone=1555"),
+            ("whatsapp:send?text=hi", "https://web.whatsapp.com/send/?text=hi"),
+            ("whatsapp://chat?code=AbC_1-2", "https://web.whatsapp.com/accept?code=AbC_1-2"),
+            (
+                "tg://resolve?domain=x&post=1#f",
+                "https://web.telegram.org/k/#?tgaddr=tg%3A%2F%2Fresolve%3Fdomain%3Dx%26post%3D1%23f",
+            ),
+            ("slack://open?team=T1", "https://app.slack.com/client/T1"),
+            ("slack://channel?team=T1&id=C2", "https://app.slack.com/client/T1/C2"),
+            ("slack://user?team=T1&id=U2", "https://app.slack.com/client/T1"),
+            ("discord://-/channels/12/34", "https://discord.com/channels/12/34"),
+            ("discord:///channels/12/34/56", "https://discord.com/channels/12/34/56"),
+            ("discord://discord.com/channels/@me/3", "https://discord.com/channels/@me/3"),
+            ("discord://-/invite/ab-C1", "https://discord.com/invite/ab-C1"),
+            (
+                "linear://linear.app/acme/issue/A-1/x?y=1#comment-2",
+                "https://linear.app/acme/issue/A-1/x?y=1#comment-2",
+            ),
+            ("linear://linear.app/issue/A-1", "https://linear.app/issue/A-1"),
+            ("tg://join?invite=a", "https://web.telegram.org/k/#?tgaddr=tg%3A%2F%2Fjoin%3Finvite%3Da"),
+        ] {
+            assert_eq!(address(link, "").as_deref(), Some(expected), "{link}");
+        }
+    }
+
+    #[test]
+    fn links_of_apps_that_name_no_known_place_only_show_the_service() {
+        for link in [
+            "whatsapp://",
+            "whatsapp://send",
+            "whatsapp://send?phone=12ab",
+            "whatsapp://send?phone=&text=",
+            "whatsapp://settings?phone=1",
+            "whatsapp://chat?code=a%2Fb",
+            "whatsapp://chat?code=",
+            "tg://",
+            "slack://open",
+            "slack://channel?team=T1/../x&id=C1",
+            "slack://T1/magic-login/123",
+            "discord://-/",
+            "discord://-/channels/12",
+            "discord://-/channels/12/..",
+            "discord://-/channels/12/34/56/78",
+            "discord://-/oauth2/authorize?client_id=1",
+            "discord://evil.example/channels/12/34",
+            "discord://-/invite/..",
+            "linear://evil.example/acme",
+        ] {
+            assert_eq!(address(link, ""), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn no_link_of_an_app_leads_to_another_site() {
+        let places = [
+            "linear.app/x", "linear.app", "send?phone=1", "chat?code=a", "resolve?domain=x",
+            "channel?team=T&id=C", "open?team=T", "-/channels/1/2", "-/invite/a", "discord.com/invite/a",
+        ];
+        for app in &LINKED_APPS {
+            for start in ["", "/", "//", "///", "//evil.example@", "//evil.example/", "//x:1@", "//evil.example:1/"] {
+                for place in places {
+                    let link = format!("{}:{start}{place}", app.scheme);
+                    let Ok(LinkRequest::App(request)) = parse_link(&link) else {
+                        continue;
+                    };
+                    if let Some(address) = request.address("https://evil.example/a/", "n") {
+                        assert!(address.starts_with("https://") && is_on(app.host, &address), "{link}: {address}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn links_of_apps_stay_in_the_version_of_the_website_that_is_open() {
+        let tg = |shown| address("tg://join?invite=a", shown).unwrap();
+        for shown in ["https://web.telegram.org/a/", "https://web.telegram.org/a/#-100123"] {
+            // This version only reads the link when it starts, so the page has to load again.
+            assert_eq!(tg(shown), "https://web.telegram.org/a/?n1#?tgaddr=tg%3A%2F%2Fjoin%3Finvite%3Da");
+        }
+        for (shown, expected) in [
+            ("https://web.telegram.org/a/?account=2#-100", "a/?account=2&n1"),
+            ("https://web.telegram.org/a/?n0&account=3", "a/?account=3&n1"),
+            ("https://web.telegram.org/k/?account=2#@x", "k/?account=2"),
+            ("https://web.telegram.org/k/?account=2%23x", "k/"),
+            ("https://evil.example/k/?account=2", "k/"),
+        ] {
+            let link = "#?tgaddr=tg%3A%2F%2Fjoin%3Finvite%3Da";
+            assert_eq!(tg(shown), format!("https://web.telegram.org/{expected}{link}"), "{shown}");
+        }
+        for shown in ["", "https://web.telegram.org/k/#@x", "https://evil.example/a/"] {
+            assert_eq!(tg(shown), "https://web.telegram.org/k/#?tgaddr=tg%3A%2F%2Fjoin%3Finvite%3Da");
+        }
+        let discord = |shown| address("discord://-/channels/1/2", shown).unwrap();
+        assert_eq!(discord("https://ptb.discord.com/app"), "https://ptb.discord.com/channels/1/2");
+        for shown in ["https://evildiscord.com/", "https://discord.com.evil.example/", "http://ptb.discord.com/"] {
+            assert_eq!(discord(shown), "https://discord.com/channels/1/2", "{shown}");
+        }
+    }
+
+    #[test]
+    fn only_links_of_known_apps_are_followed() {
+        assert!(is_app_link("WhatsApp://send?phone=1") && is_app_link("tg:resolve?domain=x"));
+        for link in ["switchboard://add?url=a.example", "https://wa.me/1", "mailto:a@b.example", ""] {
+            assert!(!is_app_link(link), "{link}");
+        }
+        assert_eq!(parse_link("mailto:a@b.example"), Err(LinkError::Malformed));
+        let long = format!("whatsapp://send?text={}", "a".repeat(MAX_LINK_BYTES));
+        assert_eq!(parse_link(&long), Err(LinkError::TooLong));
+    }
+
+    #[test]
+    fn a_link_never_acts_before_the_user_confirms_it() {
+        let shown = |link: &str| {
+            let page = address(link, "")?;
+            let (_, inner) = page.split_once("tgaddr=")?;
+            Some(url::form_urlencoded::parse(format!("a={inner}").as_bytes()).next()?.1.into_owned())
+        };
+        // Telegram acts on some parameters at once.
+        for (link, kept) in [
+            ("tg://resolve?domain=x&start=y", "tg://resolve?domain=x"),
+            ("tg://resolve?%73tart=y&domain=x&start=z&post=1", "tg://resolve?domain=x&post=1"),
+            ("tg://resolve?domain=x&ref=y&free=z&text=a", "tg://resolve?domain=x&text=a"),
+            ("tg://resolve?domain=x&startapp=y", "tg://resolve?domain=x&startapp=y"),
+            ("tg://resolve?domain=x%26start=y", "tg://resolve?domain=x%26start=y"),
+        ] {
+            assert_eq!(shown(link).as_deref(), Some(kept), "{link}");
+        }
+        for link in [
+            "tg://login?token=a",
+            "tg://contact?token=a",
+            "tg://transfer?to=a",
+            "tg://proxy?server=a",
+            "tg://resolve/login?token=a",
+            "linear://linear.app/logout",
+            "linear://linear.app/oauth/authorize?client_id=a",
+            "linear://linear.app/auth/email/a@b.example/123",
+            "linear://linear.app/logout/issue/A-1",
+            "linear://linear.app/acme/settings/api",
+            "linear://linear.app/acme/issue/x/../../../logout",
+            "linear://linear.app/acme/issue/x\\..\\..\\..\\logout",
+            "linear://linear.app/acme/issue/x/%2e%2e/%2e%2e/%2e%2e/logout",
+            "linear://linear.app//acme/issue/A-1",
+        ] {
+            assert_eq!(address(link, ""), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_link_opens_in_the_service_that_the_user_means() {
+        let mut state = state_with(&[("a", "One", "home"), ("b", "Two", "home"), ("c", "Three", "work")]);
+        let choose = |state: &AppState, link: &str, source: Option<&str>, shown: &[(&str, &str)]| {
+            let Ok(LinkRequest::App(link)) = parse_link(link) else {
+                panic!("{link}");
+            };
+            let shown = |id: &str| shown.iter().find(|(a, _)| *a == id).map(|(_, url)| url.to_string());
+            link.service(state, source, shown).map(|service| service.id.clone())
+        };
+        let whatsapp = |state: &AppState, source| choose(state, "whatsapp://", source, &[]);
+        assert_eq!(whatsapp(&state, None), None);
+        for service in &mut state.services {
+            service.url = "https://web.whatsapp.com/".to_string();
+        }
+        state.active_service_id = Some("b".to_string());
+        assert_eq!(whatsapp(&state, None).as_deref(), Some("b"));
+        assert_eq!(whatsapp(&state, Some("c")).as_deref(), Some("c"));
+        assert_eq!(whatsapp(&state, Some("other")).as_deref(), Some("b"));
+        state.activate_workspace("work").unwrap();
+        state.active_service_id = None;
+        assert_eq!(whatsapp(&state, None).as_deref(), Some("c"));
+        state.services.iter_mut().find(|s| s.id == "c").unwrap().options.enabled = false;
+        assert_eq!(whatsapp(&state, None).as_deref(), Some("a"));
+
+        let mut state = state_with(&[("a", "One", "home"), ("b", "Two", "home"), ("c", "Three", "home")]);
+        for service in &mut state.services[1..] {
+            service.url = "https://web.whatsapp.com/".to_string();
+        }
+        state.split.enabled = true;
+        state.split.primary_id = Some("a".to_string());
+        state.split.secondary_id = Some("c".to_string());
+        state.active_service_id = Some("a".to_string());
+        assert_eq!(whatsapp(&state, None).as_deref(), Some("c"));
+
+        let mut state = state_with(&[("a", "One", "home"), ("b", "Two", "home")]);
+        state.services[0].url = "https://app.slack.com/client/T1".to_string();
+        state.services[1].url = "https://app.slack.com/client".to_string();
+        state.active_service_id = Some("a".to_string());
+        let shown = [("b", "https://app.slack.com/client/T2/C9")];
+        let slack = |link| choose(&state, link, None, &shown);
+        assert_eq!(slack("slack://channel?team=T2&id=C2").as_deref(), Some("b"));
+        assert_eq!(slack("slack://open?team=T1").as_deref(), Some("a"));
+        assert_eq!(slack("slack://open?team=T3").as_deref(), Some("a"));
+        assert_eq!(slack("slack://open").as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn an_app_has_a_service_when_one_shows_its_website() {
+        let opens = |scheme: &str, url: &str| {
+            let mut state = state_with(&[("a", "One", "home")]);
+            state.services[0].url = url.to_string();
+            LINKED_APPS.iter().find(|app| app.scheme == scheme).unwrap().has_service(&state)
+        };
+        assert!(opens("slack", "https://acme.slack.com/") && opens("slack", "https://app.slack.com/client"));
+        assert!(opens("discord", "https://discord.com/app") && opens("tg", "https://web.telegram.org/k/"));
+        assert!(opens("linear", "https://linear.app/acme") && opens("whatsapp", "https://web.whatsapp.com/"));
+        assert!(!opens("slack", "https://notslack.com/") && !opens("whatsapp", "https://whatsapp.com.evil.example/"));
     }
 }

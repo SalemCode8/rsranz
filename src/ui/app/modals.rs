@@ -10,7 +10,8 @@ use crate::domain::state::{new_id, ServiceUpdate};
 use crate::domain::types::{
     AppSettings, BrowserTab, RailEntry, RailSeparator, ServiceItem, Workspace,
 };
-use crate::platform::autostart;
+use crate::platform::uri::LINKED_APPS;
+use crate::platform::{autostart, link_handlers};
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
     open_confirm_dialog, open_divider_dialog, open_service_dialog, open_workspace_dialog,
@@ -419,13 +420,15 @@ impl AppController {
     }
 
     pub(super) fn open_settings_modal(ctrl: &Rc<RefCell<Self>>) {
-        let (window, settings, diagnostics_page) = {
+        let (window, settings, app_links, diagnostics_page) = {
             let c = ctrl.borrow();
             let live = Rc::clone(ctrl);
             let page = build_diagnostics_page(&c.store, &c.state, move |id| {
                 live.borrow().pool.data_manager(id)
             });
-            (c.window.clone(), c.state.settings.clone(), page)
+            let apps = LINKED_APPS.iter().filter(|app| app.has_service(&c.state));
+            let app_links: Vec<_> = apps.map(|app| (app, link_handlers::is_ours(app.scheme))).collect();
+            (c.window.clone(), c.state.settings.clone(), app_links, page)
         };
         let launch_at_login = autostart::is_enabled().unwrap_or(false);
         let ctrl = Rc::clone(ctrl);
@@ -433,6 +436,7 @@ impl AppController {
             &window,
             launch_at_login,
             &settings,
+            &app_links,
             &diagnostics_page,
             move |change| match change {
                 SettingChange::LaunchAtLogin(true) => {
@@ -469,6 +473,18 @@ impl AppController {
                 }
                 SettingChange::LinkTarget(value) => {
                     ctrl.borrow_mut().save_setting(value, |s| &mut s.link_target)
+                }
+                SettingChange::AppLinks(scheme, on) => {
+                    let mut c = ctrl.borrow_mut();
+                    let mut refused = c.state.settings.refused_links.clone();
+                    refused.retain(|refused| refused != scheme);
+                    if on {
+                        link_handlers::claim(scheme)?;
+                    } else {
+                        link_handlers::release(scheme)?;
+                        refused.push(scheme.to_string());
+                    }
+                    c.save_setting(refused, |s| &mut s.refused_links)
                 }
                 SettingChange::SearchEngine(value) => {
                     ctrl.borrow_mut().save_setting(value, |s| &mut s.search_engine)

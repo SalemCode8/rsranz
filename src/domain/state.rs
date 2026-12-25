@@ -1476,6 +1476,7 @@ mod tests {
             minimize_to_tray: true,
             keep_all_workspaces_loaded: false,
             do_not_disturb_until: Some(1_800_000_000),
+            refused_links: vec!["tg".to_string()],
             ..AppSettings::default()
         };
         let kept = sanitize_loaded_state(state.clone()).unwrap();

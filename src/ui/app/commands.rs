@@ -4,11 +4,16 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 
+use super::permissions::ANSWER_DELAY;
 use super::{show_window, AppController};
 use crate::domain::magic_bar::{MagicBarAction, MagicBarItem};
+use crate::domain::state::new_id;
 use crate::domain::types::{ShellCommand, ZoomStep};
-use crate::platform::uri::{parse_link, LinkRequest};
+use crate::platform::link_handlers::follow_services;
+use crate::platform::uri::{parse_link, LinkRequest, LINKED_APPS};
+use crate::ui::dialogs::open_question_dialog;
 use crate::ui::magic_bar::open_magic_bar;
+use crate::ui::webviews::ViewId;
 
 fn open_dialog() -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
@@ -18,26 +23,67 @@ fn open_dialog() -> Option<gtk::Window> {
 }
 
 impl AppController {
-    pub(super) fn open_link(ctrl: &Rc<RefCell<Self>>, link: &str) {
-        if let Err(reason) = Self::follow_link(ctrl, link) {
-            let _ = writeln!(std::io::stderr(), "Ignored a switchboard:// link: {reason}");
+    /// The link was clicked in `source`, or comes from another program.
+    pub(super) fn open_link(ctrl: &Rc<RefCell<Self>>, link: &str, source: Option<&ViewId>) {
+        if let Err(reason) = Self::follow_link(ctrl, link, source) {
+            let _ = writeln!(std::io::stderr(), "Ignored a link: {reason}");
         }
     }
 
-    fn follow_link(ctrl: &Rc<RefCell<Self>>, link: &str) -> Result<(), String> {
+    fn follow_link(
+        ctrl: &Rc<RefCell<Self>>,
+        link: &str,
+        source: Option<&ViewId>,
+    ) -> Result<(), String> {
         let request = parse_link(link).map_err(|err| err.to_string())?;
         let window = ctrl.borrow().window.clone();
         match request {
             LinkRequest::Open(target) => {
                 let id = target.resolve(&ctrl.borrow().state).map(|s| s.id.clone());
-                let id = id.ok_or("no such service")?;
-                show_window(&window);
-                let mut c = ctrl.borrow_mut();
-                c.state.activate_service(&id).map_err(|err| err.to_string())?;
-                c.save_and_render();
-                if c.state.is_popped_out(&id) {
-                    c.pool.focus_popout(&id);
+                Self::show_service(ctrl, &id.ok_or("no such service")?)?;
+            }
+            LinkRequest::App(link) => {
+                let (service, address, activity) = {
+                    let c = ctrl.borrow();
+                    let origin = source.and_then(|view| c.service_behind(view));
+                    let service =
+                        link.service(&c.state, origin.as_deref(), |id| c.pool.current_url(id));
+                    let service = service.ok_or("no such service")?.clone();
+                    let shown = c.pool.current_url(&service.id);
+                    let address = link.address(shown.as_deref().unwrap_or(&service.url), &new_id());
+                    let activity = c.activity_with_peeks(&service.id);
+                    (service, address, activity)
+                };
+                let ends_call = address.is_some() && activity.is_capturing();
+                let asker = source.filter(|view| **view != ViewId::Service(service.id.clone()));
+                if !ends_call && asker.is_none() {
+                    return Self::open_in_service(ctrl, &service.id, address.as_deref());
                 }
+                show_window(&window);
+                if let Some(dialog) = open_dialog() {
+                    dialog.present();
+                    return Err("another dialog is open".to_string());
+                }
+                let title = format!("Open this link in {}?", service.name);
+                // Without a question, a key that is held on the page would go on in the service.
+                let message = if ends_call {
+                    let captured = activity.captured();
+                    format!("{} uses your {captured} now. Opening the link ends that.", service.name)
+                } else {
+                    let site = asker.and_then(|view| ctrl.borrow().site_of(view));
+                    let site = site.unwrap_or_else(|| "another page".to_string());
+                    format!("The link is on {site}. It opens in {} with your login.", service.name)
+                };
+                let labels = ["Open link", "Not now"];
+                let ctrl = Rc::clone(ctrl);
+                let on_answer = move |yes| {
+                    if yes {
+                        let _ = Self::open_in_service(&ctrl, &service.id, address.as_deref());
+                    }
+                };
+                let class = if ends_call { "btn-danger" } else { "btn-primary" };
+                let window = window.upcast_ref();
+                open_question_dialog(window, &title, &message, labels, class, ANSWER_DELAY, on_answer);
             }
             LinkRequest::Add { url, name } => {
                 if open_dialog().is_some() {
@@ -52,6 +98,57 @@ impl AppController {
             }
         }
         Ok(())
+    }
+
+    fn show_service(ctrl: &Rc<RefCell<Self>>, id: &str) -> Result<(), String> {
+        let window = ctrl.borrow().window.clone();
+        show_window(&window);
+        let mut c = ctrl.borrow_mut();
+        c.state.activate_service(id).map_err(|err| err.to_string())?;
+        // Takes the service out of the mini window, if it is there for a call.
+        c.follow_call();
+        let is_in_split = c.state.split_involves(id) && !c.is_covered_by_another(id);
+        if !is_in_split && !c.state.is_popped_out(id) {
+            c.state.disable_split();
+        }
+        c.save_and_render();
+        if c.state.is_popped_out(id) {
+            c.pool.focus_popout(id);
+        }
+        Ok(())
+    }
+
+    /// Without an address, it only shows the service.
+    fn open_in_service(
+        ctrl: &Rc<RefCell<Self>>,
+        id: &str,
+        url: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(url) = url else {
+            return Self::show_service(ctrl, id);
+        };
+        // They would hide the new page.
+        ctrl.borrow_mut().remove_peeks_over(id);
+        Self::show_service(ctrl, id)?;
+        ctrl.borrow().pool.load_in_service(id, url);
+        Self::focus_stage(ctrl);
+        Ok(())
+    }
+
+    /// Tells the system which links open here, after a change of the services.
+    pub(super) fn follow_linked_apps(&mut self) {
+        let with_service = LINKED_APPS.iter().filter(|app| app.has_service(&self.state));
+        let schemes: Vec<_> = with_service.map(|app| app.scheme).collect();
+        if self.linked_schemes.as_ref() == Some(&schemes) {
+            return;
+        }
+        for scheme in LINKED_APPS.iter().map(|app| app.scheme) {
+            let is_refused = self.state.settings.refused_links.iter().any(|refused| refused == scheme);
+            if let Err(err) = follow_services(scheme, schemes.contains(&scheme), is_refused) {
+                let _ = writeln!(std::io::stderr(), "{err}");
+            }
+        }
+        self.linked_schemes = Some(schemes);
     }
 
     pub(super) fn toggle_magic_bar(ctrl: &Rc<RefCell<Self>>) {

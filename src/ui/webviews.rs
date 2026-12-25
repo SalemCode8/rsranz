@@ -25,6 +25,7 @@ use crate::domain::types::{
     ShellCommand, ZoomStep,
 };
 use crate::persistence::StateStore;
+use crate::platform::uri::is_app_link;
 use crate::platform::webkit_features::settings_without_worker_notifications;
 use crate::ui::favicon::{decode_icon, icon_surface, IconChange};
 
@@ -41,7 +42,8 @@ const DELETE_REPEATS: u32 = 15;
 
 type ContextHook = dyn Fn(&str, &WebContext);
 type ViewHook = dyn Fn(&ViewId, Option<&ServiceItem>, &WebView) -> gtk::Overlay;
-type LinkHook = dyn Fn(&ViewId, &str, bool);
+/// Gets whether the user clicked. Tells whether that used up the click.
+type LinkHook = dyn Fn(&ViewId, &str, bool) -> bool;
 type WindowHook = dyn Fn(&ViewId, &WebView) -> Option<WebView>;
 type PageHook = dyn Fn(&str, PageEvent);
 
@@ -264,10 +266,15 @@ impl WebViewPool {
                     return false;
                 };
                 let uri_str = uri.as_str();
+                let follow = |url: &str| {
+                    if on_link(&id, url, action.is_user_gesture() && clicked.get()) {
+                        clicked.set(false);
+                    }
+                };
 
                 if decision_type == PolicyDecisionType::NewWindowAction {
-                    if is_safe_external_url(uri_str) {
-                        on_link(&id, uri_str, action.is_user_gesture() && clicked.take());
+                    if is_safe_external_url(uri_str) || is_app_link(uri_str) {
+                        follow(uri_str);
                     }
                     decision.ignore();
                     return true;
@@ -276,6 +283,9 @@ impl WebViewPool {
                 if decision_type == PolicyDecisionType::NavigationAction
                     && !is_allowed_webview_uri(uri_str)
                 {
+                    if is_app_link(uri_str) {
+                        follow(uri_str);
+                    }
                     decision.ignore();
                     return true;
                 }
@@ -286,7 +296,15 @@ impl WebViewPool {
         {
             let id = id.clone();
             let on_window = Rc::clone(&self.callbacks.on_window);
+            let on_link = Rc::clone(&self.callbacks.on_link);
             view.connect_create(move |opener, action| {
+                let url = action.request().and_then(|request| request.uri());
+                if let Some(url) = url.filter(|url| is_app_link(url)) {
+                    if on_link(&id, &url, action.is_user_gesture() && clicked.get()) {
+                        clicked.set(false);
+                    }
+                    return None;
+                }
                 let by_click = action.is_user_gesture() && clicked.take();
                 by_click.then(|| on_window(&id, opener)).flatten().map(|window| window.upcast())
             });
@@ -612,6 +630,18 @@ impl WebViewPool {
         }
         for view in self.views_with_logins_of(&service.id) {
             view.set_zoom_level(zoom_level(&service.options));
+        }
+    }
+
+    pub fn current_url(&self, service_id: &str) -> Option<String> {
+        // Not the runtime entry, which misses a change of the address by a script.
+        let url = self.views.get(service_id)?.uri()?;
+        Some(url.to_string()).filter(|url| !url.is_empty())
+    }
+
+    pub fn load_in_service(&self, service_id: &str, url: &str) {
+        if let Some(view) = self.views.get(service_id) {
+            view.load_uri(url);
         }
     }
 

@@ -328,6 +328,8 @@ pub struct AppSettings {
     /// Unix time in seconds at which do not disturb ends by itself.
     pub do_not_disturb_until: Option<u64>,
     pub link_target: LinkTarget,
+    /// Schemes such as `whatsapp` whose links the user does not want to open here.
+    pub refused_links: Vec<String>,
     pub search_engine: SearchEngine,
     /// Shows a service with a running call in a small window when the user leaves it.
     pub auto_mini_window: bool,
@@ -382,6 +384,7 @@ impl Default for AppSettings {
             do_not_disturb: false,
             do_not_disturb_until: None,
             link_target: LinkTarget::default(),
+            refused_links: Vec::new(),
             search_engine: SearchEngine::default(),
             auto_mini_window: false,
         }

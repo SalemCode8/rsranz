@@ -72,6 +72,8 @@ pub struct AppController {
     tab_origins: TabOrigins,
     /// Services whose new address was offered since the start.
     offered_addresses: HashSet<String>,
+    /// The apps with a service when the system was last told which links open here.
+    linked_schemes: Option<Vec<&'static str>>,
     header_actions: gtk::Box,
     status_box: gtk::Box,
     status_shown: Vec<activity::Status>,
@@ -332,9 +334,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         on_link: {
             let holder = Rc::clone(&weak_holder);
             Rc::new(move |source, url, by_click| {
-                if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
-                    AppController::follow_new_window_link(&rc, source, url, by_click);
-                }
+                let rc = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade);
+                rc.is_some_and(|rc| AppController::follow_new_window_link(&rc, source, url, by_click))
             })
         },
         on_window: {
@@ -392,6 +393,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         tab_bar,
         tab_origins: TabOrigins::default(),
         offered_addresses: HashSet::new(),
+        linked_schemes: None,
         tabs_unsaved: false,
         header_actions,
         status_box,
@@ -517,7 +519,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         let open_link = gio::SimpleAction::new("open-link", Some(glib::VariantTy::STRING));
         open_link.connect_activate(move |_, link| {
             if let (Some(ctrl), Some(link)) = (ctrl.upgrade(), link.and_then(|l| l.str())) {
-                AppController::open_link(&ctrl, link);
+                AppController::open_link(&ctrl, link, None);
             }
         });
         app.add_action(&open_link);
@@ -536,6 +538,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     AppController::start_quiet(&controller);
     AppController::start_notifications(&controller);
     AppController::start_downloads(&controller);
+    controller.borrow_mut().follow_linked_apps();
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);
     root.show_all();
@@ -612,6 +615,7 @@ impl AppController {
     fn save_and_render(&mut self) {
         self.track_active_change();
         self.follow_call();
+        self.follow_linked_apps();
         self.persist();
         self.render_all();
     }

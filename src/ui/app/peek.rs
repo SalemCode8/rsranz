@@ -6,6 +6,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use webkit2gtk::WebView;
 
+use super::activity::Activity;
 use super::permissions::ANSWER_DELAY;
 use super::tabs::{build_problem_card, logins_chip, show_logins, show_site, site_label};
 use super::{show_window, AppController};
@@ -13,6 +14,7 @@ use crate::domain::permissions::origin_of;
 use crate::domain::state::new_id;
 use crate::domain::tabs::{PageProblem, ShownAddress};
 use crate::domain::types::{is_safe_external_url, LinkTarget, ServiceItem};
+use crate::platform::uri::{parse_link, LinkRequest};
 use crate::ui::dialogs::open_question_dialog;
 use crate::ui::icons::{icon_button, Icon};
 use crate::ui::webviews::{ViewId, WebViewPool, FIND_HOST_CLASS};
@@ -49,20 +51,34 @@ fn open_in_browser(url: &str) {
 }
 
 impl AppController {
-    /// Follows a link that wants a new window, to where the user wants such links.
+    /// Follows a link that wants a new window, to where the user wants such links, or the link of
+    /// an app. Tells whether that used up the click.
     pub(super) fn follow_new_window_link(
         ctrl: &Rc<RefCell<Self>>,
         source: &ViewId,
         url: &str,
         by_click: bool,
-    ) {
+    ) -> bool {
+        if let Ok(LinkRequest::App(link)) = parse_link(url) {
+            // Without a service, the page may still open its website with the same click.
+            let is_taken = by_click && link.app.has_service(&ctrl.borrow().state);
+            if is_taken {
+                let (weak, source, url) = (Rc::downgrade(ctrl), source.clone(), url.to_string());
+                glib::idle_add_local_once(move || {
+                    if let Some(ctrl) = weak.upgrade() {
+                        Self::open_link(&ctrl, &url, Some(&source));
+                    }
+                });
+            }
+            return is_taken;
+        }
         let target = ctrl.borrow().state.settings.link_target;
         if target == LinkTarget::Browser {
             open_in_browser(url);
-            return;
+            return by_click;
         }
         if !by_click {
-            return;
+            return false;
         }
         // Not now: WebKit is still in a call for the page that will be taken off the stage.
         let (weak, source, url) = (Rc::downgrade(ctrl), source.clone(), url.to_string());
@@ -92,6 +108,7 @@ impl AppController {
                 None => open(),
             }
         });
+        true
     }
 
     /// The service with its new address, if its saved one leads to the site of this link. Only once
@@ -370,6 +387,46 @@ impl AppController {
             logins,
             open_buttons,
         });
+    }
+
+    /// The service that a view shows or belongs to, whatever logins the view has.
+    pub(super) fn service_behind(&self, view: &ViewId) -> Option<String> {
+        match self.origin_of(view)? {
+            (ViewId::Service(id), _) => Some(id),
+            (_, service_id) => service_id,
+        }
+    }
+
+    pub(super) fn site_of(&self, view: &ViewId) -> Option<String> {
+        let address = match view {
+            ViewId::Service(id) => self.pool.current_url(id)?,
+            ViewId::Page(id) => self.pool.page_status(id)?.address().to_string(),
+        };
+        let site = ShownAddress::new(&address).site().to_string();
+        Some(site).filter(|site| !site.is_empty())
+    }
+
+    pub(super) fn is_covered_by_another(&self, service_id: &str) -> bool {
+        let owner = ViewId::Service(service_id.to_string());
+        self.visible_peek().is_some_and(|peek| peek.owner != owner)
+    }
+
+    fn peeks_over(&self, service_id: &str) -> impl Iterator<Item = &str> {
+        let owner = ViewId::Service(service_id.to_string());
+        self.peeks.iter().filter(move |peek| peek.owner == owner).map(|peek| peek.id.as_str())
+    }
+
+    /// What the page of a service and the windows over it do.
+    pub(super) fn activity_with_peeks(&self, service_id: &str) -> Activity {
+        let own = self.activity(service_id);
+        self.peeks_over(service_id).fold(own, |sum, id| sum.with(self.activity(id)))
+    }
+
+    pub(super) fn remove_peeks_over(&mut self, service_id: &str) {
+        let ids: Vec<_> = self.peeks_over(service_id).map(str::to_string).collect();
+        for id in ids {
+            self.remove_peek(&id);
+        }
     }
 
     fn remove_peek(&mut self, id: &str) {

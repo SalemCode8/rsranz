@@ -44,6 +44,16 @@ impl Activity {
         self.camera || self.microphone || self.screen
     }
 
+    pub fn with(self, other: Self) -> Self {
+        Self {
+            asking: self.asking || other.asking,
+            audible: self.audible || other.audible,
+            camera: self.camera || other.camera,
+            microphone: self.microphone || other.microphone,
+            screen: self.screen || other.screen,
+        }
+    }
+
     /// For example "camera and microphone".
     pub fn captured(self) -> String {
         let parts = [(self.camera, "camera"), (self.microphone, "microphone"), (self.screen, "screen")];

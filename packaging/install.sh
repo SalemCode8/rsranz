@@ -38,11 +38,14 @@ case $binary in
   *[\"\`\$\\%[:cntrl:]]*) fail "A desktop file cannot start a program from $bin_dir." ;;
 esac
 # An absolute path, because the desktop session may not have ~/.local/bin on its PATH.
-exec_line="Exec=\"$binary\" %u"
+quoted_line="Exec=\"$binary\" %u"
+exec_line=$quoted_line
+# Without a known desktop, xdg-open skips an entry whose program is in quotes.
+[[ $binary == *[!A-Za-z0-9/._+-]* ]] || exec_line="Exec=$binary %u"
 
 # The desktop file is the sign that the other files are ours: written before the binary, removed last.
 is_installed() {
-  [[ -f $desktop_file ]] && grep -qxF -- "$exec_line" "$desktop_file"
+  [[ -f $desktop_file ]] && grep -qxF -e "$exec_line" -e "$quoted_line" -- "$desktop_file"
 }
 
 temp=

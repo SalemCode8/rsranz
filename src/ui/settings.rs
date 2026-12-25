@@ -5,6 +5,7 @@ use gtk::prelude::*;
 use gtk::{atk, glib};
 
 use crate::domain::types::{AppSettings, LinkTarget, SearchEngine};
+use crate::platform::uri::LinkedApp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingChange {
@@ -16,6 +17,7 @@ pub enum SettingChange {
     CompactTiles(bool),
     KeepAllWorkspacesLoaded(bool),
     LinkTarget(LinkTarget),
+    AppLinks(&'static str, bool),
     SearchEngine(SearchEngine),
     AutoMiniWindow(bool),
 }
@@ -75,6 +77,7 @@ pub fn open_settings_dialog(
     parent: &gtk::ApplicationWindow,
     launch_at_login: bool,
     settings: &AppSettings,
+    app_links: &[(&'static LinkedApp, bool)],
     diagnostics_page: &gtk::Widget,
     on_change: impl Fn(SettingChange) -> Result<(), String> + 'static,
 ) {
@@ -108,7 +111,7 @@ pub fn open_settings_dialog(
     }
 
     let on_change: Rc<OnChange> = Rc::new(on_change);
-    let add_switch = |title: &str, active: bool, change: fn(bool) -> SettingChange| {
+    let add_switch_to = |page: &gtk::Box, title: &str, active, change: Rc<dyn Fn(bool) -> SettingChange>| {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let switch = gtk::Switch::new();
         switch.set_valign(gtk::Align::Center);
@@ -118,7 +121,7 @@ pub fn open_settings_dialog(
         label.set_mnemonic_widget(Some(&switch));
         row.pack_start(&label, false, false, 0);
         row.pack_end(&switch, false, false, 0);
-        general.pack_start(&row, false, false, 0);
+        page.pack_start(&row, false, false, 0);
 
         let on_change = Rc::clone(&on_change);
         let error_label = error_label.clone();
@@ -133,6 +136,9 @@ pub fn open_settings_dialog(
             switch.set_active(!requested);
             glib::Propagation::Stop
         });
+    };
+    let add_switch = |title: &str, active: bool, change: fn(bool) -> SettingChange| {
+        add_switch_to(&general, title, active, Rc::new(change));
     };
     add_switch("Launch at login", launch_at_login, SettingChange::LaunchAtLogin);
     add_switch("Start minimized", settings.start_minimized, SettingChange::StartMinimized);
@@ -201,6 +207,22 @@ pub fn open_settings_dialog(
     links_note.set_max_width_chars(50);
     links_note.style_context().add_class("header-subtitle");
     links.pack_start(&links_note, false, false, 0);
+    for (app, is_ours) in app_links {
+        let (title, scheme) = (format!("{} links ({}://)", app.name, app.scheme), app.scheme);
+        let change = move |on| SettingChange::AppLinks(scheme, on);
+        add_switch_to(&links, &title, *is_ours, Rc::new(change));
+    }
+    if !app_links.is_empty() {
+        let app_links_note = gtk::Label::new(Some(
+            "Opens these links from other programs in your service. If another app opens them now, \
+             it keeps them until you switch them on here.",
+        ));
+        app_links_note.set_xalign(0.0);
+        app_links_note.set_line_wrap(true);
+        app_links_note.set_max_width_chars(50);
+        app_links_note.style_context().add_class("header-subtitle");
+        links.pack_start(&app_links_note, false, false, 0);
+    }
     add_choice(
         &links,
         "Search the web with",
