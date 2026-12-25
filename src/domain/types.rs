@@ -435,6 +435,10 @@ pub enum ShellCommand {
     ToggleRail,
     Zoom(ZoomStep),
     SwitchIndex(usize),
+    Find,
+    NewTab,
+    CloseTab,
+    FocusAddress,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

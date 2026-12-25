@@ -370,7 +370,7 @@ impl AppController {
         let ctrl = Rc::clone(ctrl);
         let svc_id = service.id.clone();
         open_confirm_dialog(
-            &window,
+            window.upcast_ref(),
             &format!("Delete {}?", service.name),
             "Its saved logins, site data and cache on this computer are deleted for good.",
             "Delete service",
@@ -433,19 +433,25 @@ impl AppController {
                     c.load_in_background();
                     Ok(())
                 }
+                SettingChange::LinkTarget(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.link_target)
+                }
+                SettingChange::SearchEngine(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.search_engine)
+                }
             },
         );
     }
 
-    fn save_setting(
+    fn save_setting<T>(
         &mut self,
-        value: bool,
-        field: fn(&mut AppSettings) -> &mut bool,
+        value: T,
+        field: fn(&mut AppSettings) -> &mut T,
     ) -> Result<(), String> {
-        *field(&mut self.state.settings) = value;
+        let previous = std::mem::replace(field(&mut self.state.settings), value);
         let saved = self.store.save(&self.state);
         if saved.is_err() {
-            *field(&mut self.state.settings) = !value;
+            *field(&mut self.state.settings) = previous;
         }
         saved.map_err(|err| format!("Cannot save this setting: {}", err.root_cause()))
     }

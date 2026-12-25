@@ -95,8 +95,17 @@ impl AppController {
 
     /// Zooms the page that has the focus, or the active one while the shell has it.
     fn zoom_focused(&mut self, step: ZoomStep) {
-        let focused = self.pool.focused_service().or_else(|| self.state.active_service_id.clone());
-        let Some(id) = focused.filter(|id| self.pool.is_loaded(id)) else {
+        let focused = self.pool.focused_service();
+        let tab = self.state.active_tab().filter(|_| focused.is_none());
+        let focused = match tab {
+            // It has the zoom of its service.
+            Some(tab) if tab.service_id.is_some() => tab.service_id.clone(),
+            Some(tab) => return self.pool.zoom_page(&tab.id, step),
+            None => focused
+                .or_else(|| self.state.active_service_id.clone())
+                .filter(|id| self.pool.is_loaded(id)),
+        };
+        let Some(id) = focused else {
             return;
         };
         if self.state.zoom_service(&id, step).is_err() {
@@ -224,6 +233,7 @@ impl AppController {
             MagicBarAction::ToggleRail => {
                 AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);
             }
+            MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();
                 c.state.toggle_theme();
@@ -276,7 +286,10 @@ impl AppController {
             }
             ShellCommand::ReloadActive => {
                 let c = ctrl.borrow();
-                if let Some(ref id) = c.state.active_service_id {
+                let tab = c.state.active_tab_id.as_ref();
+                if let Some(id) = tab.filter(|_| c.pool.focused_service().is_none()) {
+                    c.pool.reload_page(id);
+                } else if let Some(ref id) = c.state.active_service_id {
                     c.pool.reload(id);
                 }
             }
@@ -285,6 +298,18 @@ impl AppController {
                 c.state.settings.rail_collapsed = !c.state.settings.rail_collapsed;
                 c.persist();
                 c.relayout();
+            }
+            ShellCommand::Find => AppController::open_find(ctrl),
+            ShellCommand::NewTab => AppController::open_tab(ctrl, "", None),
+            ShellCommand::CloseTab => {
+                let id = ctrl.borrow().state.active_tab_id.clone();
+                if let Some(id) = id {
+                    AppController::close_tab(ctrl, &id);
+                }
+            }
+            ShellCommand::FocusAddress => {
+                let entry = ctrl.borrow().tab_bar.address_entry();
+                entry.grab_focus();
             }
             ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),
             ShellCommand::SwitchIndex(index) => {

@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
+use super::tabs::TABS_SESSION;
 use super::types::{
     derive_initials, is_safe_external_url, normalize_service_url, normalize_workspace_icon,
     AppSettings, AppState, BrowserTab, DomainError, RailEntry, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode,
@@ -311,6 +312,7 @@ impl AppState {
         });
         self.active_workspace_id = id.clone();
         self.active_service_id = None;
+        self.active_tab_id = None;
         self.disable_split();
         Ok(id)
     }
@@ -357,6 +359,7 @@ impl AppState {
             }
         }
         self.set_rail_entries(&fallback_id, &entries);
+        self.move_tabs(workspace_id, &fallback_id);
         if self.active_workspace_id == workspace_id {
             self.active_workspace_id = fallback_id;
         }
@@ -384,6 +387,7 @@ impl AppState {
         }
         self.active_workspace_id = workspace_id.to_string();
         self.active_service_id = first_service_in_workspace(&self.services, workspace_id);
+        self.active_tab_id = None;
         self.disable_split();
         Ok(())
     }
@@ -439,6 +443,7 @@ impl AppState {
 
         if activate && target_ws == self.active_workspace_id {
             self.active_service_id = Some(id.clone());
+            self.active_tab_id = None;
         }
         Ok(id)
     }
@@ -490,6 +495,7 @@ impl AppState {
                 ..update.options.sanitized()
             };
         }
+        self.separate_foreign_tabs();
         self.set_service_enabled(service_id, enabled)?;
 
         if moved_workspace {
@@ -510,6 +516,8 @@ impl AppState {
         self.set_rail_entries(&workspace_id, &entries);
         remove_id(&mut self.popped_out_ids, service_id);
         remove_id(&mut self.hibernated_ids, service_id);
+        self.tabs.retain(|tab| tab.service_id.as_deref() != Some(service_id));
+        self.active_tab_id = self.active_tab().map(|tab| tab.id.clone());
         if self.active_service_id.as_deref() == Some(service_id) {
             self.active_service_id =
                 first_service_in_workspace(&self.services, &self.active_workspace_id);
@@ -570,6 +578,7 @@ impl AppState {
         let changed_ws = workspace_id != self.active_workspace_id;
         self.active_workspace_id = workspace_id;
         self.active_service_id = Some(service_id.to_string());
+        self.active_tab_id = None;
         remove_id(&mut self.hibernated_ids, service_id);
         if changed_ws {
             self.disable_split();
@@ -609,6 +618,7 @@ impl AppState {
         }
 
         self.active_service_id = Some(primary_id.to_string());
+        self.active_tab_id = None;
         remove_id(&mut self.hibernated_ids, primary_id);
         remove_id(&mut self.hibernated_ids, secondary_id);
         self.split = SplitState {
@@ -835,7 +845,8 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
                 .to_uppercase()
         };
         services.push(ServiceItem {
-            id: svc.id,
+            // The folder of the browser tabs, or a way around to it.
+            id: if svc.id.split('/').any(|part| part == TABS_SESSION) { new_id() } else { svc.id },
             name,
             url,
             workspace_id,
@@ -875,7 +886,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
             || duplicate
             || !has_logins
             || !ws_ids.contains(&tab.workspace_id)
-            || !is_safe_external_url(&tab.url)
+            || !(tab.url.is_empty() || is_safe_external_url(&tab.url))
         {
             continue;
         }
@@ -943,6 +954,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
     if !state.split_is_valid() {
         state.disable_split();
     }
+    state.separate_foreign_tabs();
     Some(state)
 }
 
@@ -1543,7 +1555,7 @@ mod tests {
             url: url.to_string(),
             title: "Page".to_string(),
         };
-        let page = "https://example.test/";
+        let page = "https://mail.test/page";
         state.tabs = vec![tab("one", &ws, None, page), tab("two", &ws, Some("svc"), page)];
         state.active_tab_id = Some("two".to_string());
         assert_eq!(sanitize_loaded_state(state.clone()).unwrap(), state);

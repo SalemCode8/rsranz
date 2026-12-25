@@ -4,5 +4,6 @@ pub mod magic_bar;
 pub mod notification;
 pub mod quiet;
 pub mod state;
+pub mod tabs;
 pub mod types;
 pub mod unread;

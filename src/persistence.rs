@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result};
 
 use crate::domain::state::sanitize_loaded_state;
+use crate::domain::tabs::TABS_SESSION;
 use crate::domain::types::AppState;
 
 const STATE_FILE: &str = "state.json";
@@ -130,6 +131,14 @@ impl StateStore {
         }
     }
 
+    /// Deletes the logins, site data and cache of the browser tabs, while no view uses them.
+    pub fn remove_tabs_session(&self) -> io::Result<()> {
+        match fs::remove_dir_all(self.base_dir.join("sessions").join(TABS_SESSION)) {
+            Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+            _ => Ok(()),
+        }
+    }
+
     /// Finishes the deletions of earlier runs. Call it before any page is loaded. A service that the
     /// state file names again came back with a backup, so its data is kept.
     pub fn finish_deletions(&self) -> io::Result<()> {
@@ -147,7 +156,7 @@ impl StateStore {
             let note = note?;
             let name = note.file_name();
             let id = name.to_string_lossy();
-            let deleted = if state.contains(&format!("\"{id}\"")) {
+            let deleted = if id == TABS_SESSION || state.contains(&format!("\"{id}\"")) {
                 Ok(())
             } else {
                 self.remove_session(&id)
@@ -204,6 +213,9 @@ impl StateStore {
         let tmp = unique_temp_path(&target);
         fs::write(&tmp, &serialized)
             .with_context(|| format!("write temp state {}", tmp.display()))?;
+        // It names the pages open in tabs, and an address can hold a login.
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("protect {}", tmp.display()))?;
         fs::rename(&tmp, &target).with_context(|| {
             format!("replace {} with {}", target.display(), tmp.display())
         })?;
@@ -261,6 +273,7 @@ mod tests {
             .unwrap();
         store.save(&state).unwrap();
         assert_eq!(store.load(), state);
+        assert_eq!(fs::metadata(store.state_path()).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -555,6 +568,26 @@ mod tests {
             assert!(paths.cookie_file.is_file(), "the note must be gone");
             let _ = fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn finish_deletions_never_deletes_the_session_of_the_tabs() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.save(&AppState::initial()).unwrap();
+        let cookies = store.create_session(TABS_SESSION).unwrap().cookie_file;
+        fs::write(&cookies, "db").unwrap();
+        store.note_deletion(TABS_SESSION).unwrap();
+        store.finish_deletions().unwrap();
+        assert!(cookies.is_file());
+        assert!(dir_entries(&dir.join(DELETED_DIR)).is_empty());
+
+        store.create_session("svc").unwrap();
+        for _ in 0..2 {
+            store.remove_tabs_session().unwrap();
+            assert_eq!(dir_entries(&dir.join("sessions")), [dir.join("sessions/svc")]);
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

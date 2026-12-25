@@ -344,6 +344,7 @@ fn build_item_icon(
     let action_icon = match item.action {
         MagicBarAction::OpenAddService { .. } => Icon::Plus,
         MagicBarAction::OpenNewWorkspace => Icon::Layers,
+        MagicBarAction::NewTab => Icon::Globe,
         MagicBarAction::EditService(_) | MagicBarAction::EditWorkspace(_) => Icon::Edit,
         MagicBarAction::EnableSplit { .. } => Icon::Split,
         MagicBarAction::DisableSplit => Icon::ExitSplit,

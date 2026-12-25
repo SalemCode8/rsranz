@@ -25,6 +25,10 @@ pub enum Icon {
     Edit,
     Layers,
     ChevronDown,
+    ChevronUp,
+    Back,
+    Forward,
+    Close,
     Power,
     VolumeOff,
     Bell,
@@ -221,6 +225,26 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.move_to(4.0, 17.0);
             cr.line_to(12.0, 21.5);
             cr.line_to(20.0, 17.0);
+        }
+        Icon::ChevronUp => {
+            cr.move_to(6.0, 15.0);
+            cr.line_to(12.0, 9.0);
+            cr.line_to(18.0, 15.0);
+        }
+        Icon::Back | Icon::Forward => {
+            let (tip, end) = if icon == Icon::Back { (5.0, 19.0) } else { (19.0, 5.0) };
+            let wing = (tip + end) / 2.0;
+            cr.move_to(end, 12.0);
+            cr.line_to(tip, 12.0);
+            cr.move_to(wing, 5.5);
+            cr.line_to(tip, 12.0);
+            cr.line_to(wing, 18.5);
+        }
+        Icon::Close => {
+            cr.move_to(6.0, 6.0);
+            cr.line_to(18.0, 18.0);
+            cr.move_to(18.0, 6.0);
+            cr.line_to(6.0, 18.0);
         }
         Icon::ChevronDown => {
             cr.move_to(6.0, 9.0);

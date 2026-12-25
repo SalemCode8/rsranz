@@ -117,7 +117,8 @@ fn disk_usage(root: &Path, skip: Option<&Path>) -> u64 {
     total
 }
 
-/// Services appear by position only: the report must be safe to post in public.
+/// `usage` is for each service, and then for the browser tabs. Services appear by position only:
+/// the report must be safe to post in public.
 pub fn report(state: &AppState, usage: &[ServiceUsage]) -> String {
     let mut lines = vec!["Switchboard diagnostic report".to_string()];
     lines.extend(versions().map(|(name, version)| format!("{name} version: {version}")));
@@ -135,6 +136,7 @@ pub fn report(state: &AppState, usage: &[ServiceUsage]) -> String {
         format!("Services: {}", state.services.len()),
         format!("Hibernated: {}", state.hibernated_ids.len()),
         format!("Popped out: {}", state.popped_out_ids.len()),
+        format!("Browser tabs: {}", state.tabs.len()),
         format!(
             "Total storage: {}",
             sizes(ServiceUsage {
@@ -143,12 +145,13 @@ pub fn report(state: &AppState, usage: &[ServiceUsage]) -> String {
             })
         ),
     ]);
-    lines.extend(
-        usage
-            .iter()
-            .enumerate()
-            .map(|(index, usage)| format!("Service {}: {}", index + 1, sizes(*usage))),
-    );
+    lines.extend(usage.iter().enumerate().map(|(index, usage)| {
+        if index < state.services.len() {
+            format!("Service {}: {}", index + 1, sizes(*usage))
+        } else {
+            format!("Browser tab storage: {}", sizes(*usage))
+        }
+    }));
     lines.join("\n") + "\n"
 }
 
@@ -342,7 +345,12 @@ mod tests {
                 .unwrap();
         }
         state.hibernate_service("id-bbb").unwrap();
-        let usage = [ServiceUsage { data: 3_000_000, cache: 0 }, ServiceUsage { data: 0, cache: 7_000_000 }];
+        state.open_tab("https://private.example/token", None, || "id-ccc".to_string()).unwrap();
+        let usage = [
+            ServiceUsage { data: 3_000_000, cache: 0 },
+            ServiceUsage { data: 0, cache: 7_000_000 },
+            ServiceUsage { data: 5_000_000, cache: 0 },
+        ];
         let text = report(&state, &usage);
         for wanted in [
             env!("CARGO_PKG_VERSION"),
@@ -353,6 +361,8 @@ mod tests {
             "Workspaces: 1",
             "Services: 2",
             "Hibernated: 1",
+            "Browser tabs: 1",
+            &format!("Browser tab storage: data {}", glib::format_size(5_000_000)),
             &glib::format_size(3_000_000),
             &glib::format_size(7_000_000),
         ] {

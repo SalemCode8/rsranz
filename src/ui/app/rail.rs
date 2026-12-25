@@ -246,7 +246,8 @@ impl AppController {
             let Some(service) = service.cloned() else {
                 continue;
             };
-            let is_active = self.state.active_service_id.as_deref() == Some(&service.id);
+            let is_active = self.state.active_tab_id.is_none()
+                && self.state.active_service_id.as_deref() == Some(&service.id);
             let is_popped = self.state.is_popped_out(&service.id);
             let is_hibernated = self.state.is_hibernated(&service.id);
             let split_slot = if self.state.split.enabled {

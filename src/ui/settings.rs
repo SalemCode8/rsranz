@@ -1,9 +1,10 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{atk, glib};
 
-use crate::domain::types::AppSettings;
+use crate::domain::types::{AppSettings, LinkTarget, SearchEngine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingChange {
@@ -14,6 +15,59 @@ pub enum SettingChange {
     RailOnRight(bool),
     CompactTiles(bool),
     KeepAllWorkspacesLoaded(bool),
+    LinkTarget(LinkTarget),
+    SearchEngine(SearchEngine),
+}
+
+type OnChange = dyn Fn(SettingChange) -> Result<(), String>;
+
+/// Returns whether the change is in effect. Shows the reason if it is not.
+fn apply(on_change: &OnChange, error_label: &gtk::Label, change: SettingChange) -> bool {
+    match on_change(change) {
+        Ok(()) => error_label.hide(),
+        Err(message) => {
+            error_label.set_text(&message);
+            error_label.show();
+            return false;
+        }
+    }
+    true
+}
+
+fn add_choice<T: Copy + PartialEq + 'static>(
+    page: &gtk::Box,
+    title: &str,
+    choices: &[(&str, T)],
+    current: T,
+    choose: impl Fn(T) -> bool + 'static,
+) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let combo = gtk::ComboBoxText::new();
+    for (label, _) in choices {
+        combo.append_text(label);
+    }
+    let values: Vec<T> = choices.iter().map(|(_, value)| *value).collect();
+    let position = values.iter().position(|value| *value == current).unwrap_or_default();
+    combo.set_active(Some(position as u32));
+    let label = gtk::Label::new(Some(title));
+    label.style_context().add_class("field-label");
+    label.set_mnemonic_widget(Some(&combo));
+    row.pack_start(&label, false, false, 0);
+    row.pack_end(&combo, false, false, 0);
+    page.pack_start(&row, false, false, 0);
+
+    let in_effect = Cell::new(position as u32);
+    combo.connect_changed(move |combo| {
+        // The revert below emits this signal again, for the choice that is already in effect.
+        let Some(index) = combo.active().filter(|index| *index != in_effect.get()) else {
+            return;
+        };
+        if values.get(index as usize).is_some_and(|value| choose(*value)) {
+            in_effect.set(index);
+        } else {
+            combo.set_active(Some(in_effect.get()));
+        }
+    });
 }
 
 pub fn open_settings_dialog(
@@ -52,7 +106,7 @@ pub fn open_settings_dialog(
         accessible.set_role(atk::Role::Alert);
     }
 
-    let on_change = Rc::new(on_change);
+    let on_change: Rc<OnChange> = Rc::new(on_change);
     let add_switch = |title: &str, active: bool, change: fn(bool) -> SettingChange| {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let switch = gtk::Switch::new();
@@ -72,18 +126,11 @@ pub fn open_settings_dialog(
             if requested == switch.state() {
                 return glib::Propagation::Proceed;
             }
-            match on_change(change(requested)) {
-                Ok(()) => {
-                    error_label.hide();
-                    glib::Propagation::Proceed
-                }
-                Err(message) => {
-                    error_label.set_text(&message);
-                    error_label.show();
-                    switch.set_active(!requested);
-                    glib::Propagation::Stop
-                }
+            if apply(&*on_change, &error_label, change(requested)) {
+                return glib::Propagation::Proceed;
             }
+            switch.set_active(!requested);
+            glib::Propagation::Stop
         });
     };
     add_switch("Launch at login", launch_at_login, SettingChange::LaunchAtLogin);
@@ -115,16 +162,52 @@ pub fn open_settings_dialog(
     loading_note.set_max_width_chars(50);
     loading_note.style_context().add_class("header-subtitle");
     general.pack_start(&loading_note, false, false, 0);
-    general.pack_start(&error_label, false, false, 0);
+
+    let links = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    add_choice(
+        &links,
+        "Open links that want a new window in",
+        &[
+            ("Your web browser", LinkTarget::Browser),
+            ("A tab", LinkTarget::Tab),
+            ("A preview (Peek)", LinkTarget::Peek),
+        ],
+        settings.link_target,
+        {
+            let (on_change, error_label) = (Rc::clone(&on_change), error_label.clone());
+            move |target| apply(&*on_change, &error_label, SettingChange::LinkTarget(target))
+        },
+    );
+    let links_note = gtk::Label::new(Some(
+        "A preview floats over the page until you close it. Sign-in windows also open in one, unless \
+         links go to your web browser.",
+    ));
+    links_note.set_xalign(0.0);
+    links_note.set_line_wrap(true);
+    links_note.set_max_width_chars(50);
+    links_note.style_context().add_class("header-subtitle");
+    links.pack_start(&links_note, false, false, 0);
+    add_choice(
+        &links,
+        "Search the web with",
+        &SearchEngine::ALL.map(|engine| (engine.label(), engine)),
+        settings.search_engine,
+        {
+            let (on_change, error_label) = (Rc::clone(&on_change), error_label.clone());
+            move |engine| apply(&*on_change, &error_label, SettingChange::SearchEngine(engine))
+        },
+    );
 
     let stack = gtk::Stack::new();
     stack.add_titled(&general, "general", "General");
+    stack.add_titled(&links, "links", "Links & search");
     stack.add_titled(diagnostics_page, "diagnostics", "Diagnostics & storage");
     let switcher = gtk::StackSwitcher::new();
     switcher.set_halign(gtk::Align::Center);
     switcher.set_stack(Some(&stack));
     body.pack_start(&switcher, false, false, 0);
     body.pack_start(&stack, true, true, 0);
+    body.pack_start(&error_label, false, false, 0);
 
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_margin_top(6);
