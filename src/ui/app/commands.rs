@@ -219,6 +219,7 @@ impl AppController {
                 ctrl.borrow_mut().toggle_service_enabled(&svc_id);
             }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
+            MagicBarAction::SetQuiet(choice) => ctrl.borrow_mut().set_quiet(choice),
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
             MagicBarAction::ToggleRail => {
                 AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);

@@ -1,6 +1,8 @@
 mod commands;
 mod header;
 mod modals;
+mod notifications;
+mod quiet;
 mod rail;
 mod rail_drag;
 mod stage;
@@ -48,6 +50,8 @@ pub struct AppController {
     rail_drag: Option<RailEntry>,
     rail_outdated: bool,
     theme_btn: gtk::Button,
+    unread_btn: gtk::Button,
+    quiet_btn: gtk::Button,
     header_box: gtk::Box,
     stage_box: gtk::Box,
     pool: WebViewPool,
@@ -58,6 +62,8 @@ pub struct AppController {
     // Size and state the window was last seen with; the size is the one it has unmaximized.
     seen_geometry: Option<WindowGeometry>,
     loading_in_background: bool,
+    notifications: notifications::Slots,
+    watching_quiet_end: bool,
 }
 
 fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
@@ -153,6 +159,14 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     search_rail_btn.style_context().add_class("rail-search-btn");
     rail.pack_start(&search_rail_btn, false, false, 2);
 
+    let unread_btn = icon_button(Icon::Inbox, 15, None, Some("Unread messages"));
+    let quiet_btn = gtk::Button::new();
+    for btn in [&unread_btn, &quiet_btn] {
+        btn.set_halign(gtk::Align::Center);
+        btn.style_context().add_class("rail-search-btn");
+        rail.pack_start(btn, false, false, 2);
+    }
+
     let theme_btn = gtk::Button::new();
     theme_btn.set_tooltip_text(Some("Switch to dark theme"));
     theme_btn.set_halign(gtk::Align::Center);
@@ -229,6 +243,14 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
                 }
             })
         },
+        on_view_created: {
+            let holder = Rc::clone(&weak_holder);
+            Rc::new(move |service, view| {
+                if let Some(ctrl) = holder.borrow().as_ref() {
+                    notifications::connect_view(ctrl, service, view);
+                }
+            })
+        },
     };
 
     let mut pool = WebViewPool::new(store.clone(), callbacks);
@@ -249,6 +271,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         rail_drag: None,
         rail_outdated: false,
         theme_btn: theme_btn.clone(),
+        unread_btn,
+        quiet_btn,
         header_box,
         stage_box,
         pool,
@@ -258,6 +282,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         last_active_service,
         seen_geometry: None,
         loading_in_background: false,
+        notifications: Default::default(),
+        watching_quiet_end: false,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
@@ -371,6 +397,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         });
     }
 
+    AppController::start_quiet(&controller);
+    AppController::start_notifications(&controller);
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);
     root.show_all();

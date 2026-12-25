@@ -23,17 +23,22 @@ use crate::domain::types::{
     ShellCommand, ZoomStep,
 };
 use crate::persistence::StateStore;
+use crate::platform::webkit_features::settings_without_worker_notifications;
 use crate::ui::favicon::{decode_icon, icon_surface, IconChange};
 
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
 
+type ViewHook = dyn Fn(&ServiceItem, &WebView);
+
 pub struct WebViewCallbacks {
     pub on_runtime_changed: Rc<dyn Fn()>,
     pub on_favicon_changed: Rc<dyn Fn()>,
     pub on_popout_closed: Rc<dyn Fn(String)>,
     pub on_command: Rc<dyn Fn(ShellCommand)>,
+    /// Runs before the first page load.
+    pub on_view_created: Rc<ViewHook>,
 }
 
 pub struct WebViewPool {
@@ -45,6 +50,7 @@ pub struct WebViewPool {
     custom_icons: HashMap<String, cairo::Surface>,
     runtime: Rc<RefCell<HashMap<String, ServiceRuntime>>>,
     detaching_popouts: Rc<RefCell<HashMap<String, bool>>>,
+    quiet: bool,
 }
 
 impl WebViewPool {
@@ -58,6 +64,7 @@ impl WebViewPool {
             custom_icons: HashMap::new(),
             runtime: Rc::new(RefCell::new(HashMap::new())),
             detaching_popouts: Rc::new(RefCell::new(HashMap::new())),
+            quiet: false,
         }
     }
 
@@ -103,7 +110,7 @@ impl WebViewPool {
 
     pub fn ensure_view(&mut self, service: &ServiceItem) -> WebView {
         if let Some(existing) = self.views.get(&service.id) {
-            existing.set_is_muted(service.muted);
+            self.apply_mute(existing, service.muted);
             return existing.clone();
         }
 
@@ -133,10 +140,13 @@ impl WebViewPool {
         let context = WebContext::with_website_data_manager(&data_manager);
         context.set_favicon_database_directory(Some(paths.favicon_dir.to_string_lossy().as_ref()));
 
-        let view = WebView::with_context(&context);
+        let view = WebView::builder()
+            .web_context(&context)
+            .settings(&settings_without_worker_notifications())
+            .build();
         view.set_hexpand(true);
         view.set_vexpand(true);
-        view.set_is_muted(service.muted);
+        self.apply_mute(&view, service.muted);
 
         if let Some(settings) = WebViewExt::settings(&view) {
             settings.set_enable_javascript(true);
@@ -263,6 +273,7 @@ impl WebViewPool {
             });
         }
 
+        (self.callbacks.on_view_created)(service, &view);
         view.load_uri(&service.url);
         view.show();
         self.views.insert(service.id.clone(), view.clone());
@@ -347,6 +358,18 @@ impl WebViewPool {
         }
     }
 
+    pub fn popout_window(&self, service_id: &str) -> Option<gtk::Window> {
+        self.popouts.get(service_id).cloned()
+    }
+
+    /// Whether the service is on screen in the window that has the keyboard focus.
+    pub fn is_in_focus(&self, service_id: &str) -> bool {
+        self.views.get(service_id).is_some_and(|view| {
+            let window = view.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
+            view.is_mapped() && window.is_some_and(|window| window.is_active())
+        })
+    }
+
     pub fn hibernate(&mut self, service_id: &str) {
         self.bring_back(service_id);
         if let Some(view) = self.views.remove(service_id) {
@@ -401,8 +424,20 @@ impl WebViewPool {
 
     pub fn set_muted(&self, service_id: &str, muted: bool) {
         if let Some(view) = self.views.get(service_id) {
-            view.set_is_muted(muted);
+            self.apply_mute(view, muted);
         }
+    }
+
+    /// Silences every service, now and later, whatever its own mute setting is.
+    pub fn set_quiet(&mut self, quiet: bool, services: &[ServiceItem]) {
+        self.quiet = quiet;
+        for service in services {
+            self.set_muted(&service.id, service.muted);
+        }
+    }
+
+    fn apply_mute(&self, view: &WebView, muted: bool) {
+        view.set_is_muted(muted || self.quiet);
     }
 
     pub fn set_zoom(&self, service: &ServiceItem) {
@@ -424,7 +459,7 @@ impl WebViewPool {
             win.set_title(&popout_title(service));
         }
         if let Some(view) = self.views.get(&service.id) {
-            view.set_is_muted(service.muted);
+            self.apply_mute(view, service.muted);
             let reload = service.options.needs_reload(&previous.options);
             if reload {
                 apply_page_options(view, &service.options);

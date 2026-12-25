@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use gtk::gio;
 use gtk::prelude::*;
 use ksni::blocking::TrayMethods;
-use ksni::menu::{RadioGroup, RadioItem, StandardItem, Submenu};
+use ksni::menu::{CheckmarkItem, RadioGroup, RadioItem, StandardItem, Submenu};
 use ksni::{Category, Icon, MenuItem, ToolTip};
 
 use super::{
@@ -318,6 +318,13 @@ impl ksni::Tray for Item {
                 ..Default::default()
             }
             .into(),
+            CheckmarkItem {
+                label: "Do not disturb".into(),
+                checked: self.snapshot.do_not_disturb,
+                activate: Box::new(|item: &mut Self, _| item.emit(TrayEvent::ToggleDoNotDisturb)),
+                ..Default::default()
+            }
+            .into(),
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
@@ -383,6 +390,25 @@ mod tests {
         assert_eq!(group.selected, 1);
         assert_eq!(group.options[0].label, "Home");
         assert_eq!(group.options[1].label, "my__work <b>&co</b>");
+    }
+
+    #[test]
+    fn menu_shows_and_toggles_do_not_disturb() {
+        for on in [true, false] {
+            let mut item = item(true);
+            item.snapshot.do_not_disturb = on;
+            let entry = item.menu().into_iter().find_map(|entry| match entry {
+                MenuItem::Checkmark(entry) => Some(entry),
+                _ => None,
+            });
+            let entry = entry.unwrap();
+            assert_eq!((entry.label.as_str(), entry.checked), ("Do not disturb", on));
+            (entry.activate)(&mut item, None);
+            assert_eq!(
+                gtk::glib::MainContext::new().block_on(item.queue.recv()),
+                Message::User(TrayEvent::ToggleDoNotDisturb)
+            );
+        }
     }
 
     #[test]

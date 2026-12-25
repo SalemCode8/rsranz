@@ -4,5 +4,7 @@ pub mod dialogs;
 pub mod favicon;
 pub mod icons;
 pub mod magic_bar;
+pub mod popover;
 pub mod settings;
+pub mod unread;
 pub mod webviews;

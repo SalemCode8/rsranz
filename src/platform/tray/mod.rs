@@ -34,6 +34,7 @@ pub struct TraySnapshot {
     pub unread: u32,
     pub indirect: bool,
     pub window_visible: bool,
+    pub do_not_disturb: bool,
     pub workspaces: Vec<TrayWorkspace>,
 }
 
@@ -41,6 +42,7 @@ pub struct TraySnapshot {
 pub enum TrayEvent {
     ToggleWindow,
     ActivateWorkspace(String),
+    ToggleDoNotDisturb,
     Quit,
     /// An icon became visible to the user, or stopped being visible.
     ShownChanged(bool),
