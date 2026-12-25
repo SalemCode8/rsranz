@@ -6,11 +6,14 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use webkit2gtk::WebView;
 
+use super::permissions::ANSWER_DELAY;
 use super::tabs::{build_problem_card, logins_chip, show_logins, show_site, site_label};
 use super::{show_window, AppController};
+use crate::domain::permissions::origin_of;
 use crate::domain::state::new_id;
 use crate::domain::tabs::{PageProblem, ShownAddress};
-use crate::domain::types::{is_safe_external_url, LinkTarget};
+use crate::domain::types::{is_safe_external_url, LinkTarget, ServiceItem};
+use crate::ui::dialogs::open_question_dialog;
 use crate::ui::icons::{icon_button, Icon};
 use crate::ui::webviews::{ViewId, WebViewPool, FIND_HOST_CLASS};
 
@@ -67,13 +70,99 @@ impl AppController {
             let Some(ctrl) = weak.upgrade() else {
                 return;
             };
-            if target == LinkTarget::Peek {
-                AppController::open_peek(&ctrl, &source, &url);
-                return;
-            }
             let service_id = ctrl.borrow().origin_of(&source).and_then(|(_, service_id)| service_id);
-            AppController::open_tab(&ctrl, &url, service_id.as_deref());
+            let open = {
+                let (weak, url, service_id) = (weak.clone(), url.clone(), service_id.clone());
+                move || {
+                    let Some(ctrl) = weak.upgrade() else {
+                        return;
+                    };
+                    // A window that closed while the question was open can show no preview.
+                    let has_source = ctrl.borrow().origin_of(&source).is_some();
+                    if target == LinkTarget::Peek && has_source {
+                        Self::open_peek(&ctrl, &source, service_id.as_deref(), &url);
+                    } else {
+                        Self::open_tab(&ctrl, &url, service_id.as_deref());
+                    }
+                }
+            };
+            let new_address = service_id.and_then(|id| ctrl.borrow_mut().address_to_offer(&id, &url));
+            match new_address {
+                Some((service, address)) => Self::offer_address(&ctrl, service, address, open),
+                None => open(),
+            }
         });
+    }
+
+    /// The service with its new address, if its saved one leads to the site of this link. Only once
+    /// for each service, until the app starts again.
+    fn address_to_offer(&mut self, service_id: &str, link: &str) -> Option<(ServiceItem, String)> {
+        let service = self.state.services.iter().find(|service| service.id == service_id)?;
+        let address = self.pool.new_address(service, link)?;
+        let is_new = self.offered_addresses.insert(service_id.to_string());
+        is_new.then(|| (service.clone(), address))
+    }
+
+    /// Asks whether a service moves to the site that its saved address leads to, and then opens the
+    /// link either way.
+    fn offer_address(
+        ctrl: &Rc<RefCell<Self>>,
+        service: ServiceItem,
+        address: String,
+        open: impl FnOnce() + Clone + 'static,
+    ) {
+        let window = ctrl.borrow().window.clone();
+        if !window.is_active() {
+            show_window(&window);
+        }
+        let (old, new) = (ShownAddress::new(&service.url), ShownAddress::new(&address));
+        let (mut from, mut to) = (old.site().to_string(), new.site().to_string());
+        if from == to {
+            // Only the encryption is new.
+            from = origin_of(&service.url).unwrap_or(from);
+            to = origin_of(&address).unwrap_or(to);
+        }
+        let name = &service.name;
+        let title = format!("Use {to} for {name}?");
+        let message = format!(
+            "{name} is saved as {from}, which now leads here. Tabs and previews of {to} will get \
+             the logins of {name}."
+        );
+        let labels = ["Use this address", "Not now"];
+        let weak = Rc::downgrade(ctrl);
+        let on_answer = move |yes| {
+            let (weak, open) = (weak.clone(), open.clone());
+            let (service, address) = (service.clone(), address.clone());
+            // Once the dialog has closed, so that the keyboard can go to the page of the link.
+            glib::idle_add_local_once(move || {
+                if let Some(ctrl) = weak.upgrade().filter(|_| yes) {
+                    ctrl.borrow_mut().move_service(&service, &address);
+                }
+                open();
+            });
+        };
+        let (window, class) = (window.upcast_ref(), "btn-primary");
+        open_question_dialog(window, &title, &message, labels, class, ANSWER_DELAY, on_answer);
+    }
+
+    /// The page of the service and the windows of its scripts stay as they are.
+    fn move_service(&mut self, asked: &ServiceItem, address: &str) {
+        let is_asked = |s: &ServiceItem| s.id == asked.id && s.url == asked.url;
+        if !self.state.services.iter().any(is_asked) {
+            return;
+        }
+        let tabs = self.state.tabs.iter().map(|tab| (&tab.id, &tab.service_id));
+        let previews = self.peeks.iter().filter(|peek| !peek.is_script_window);
+        let pages = tabs.chain(previews.map(|peek| (&peek.id, &peek.service_id)));
+        let own = pages.filter(|(_, service_id)| service_id.as_ref() == Some(&asked.id));
+        let own: Vec<_> = own.map(|(id, _)| id.clone()).collect();
+        if self.state.set_service_address(&asked.id, address).is_ok() {
+            // They only stay on the old site.
+            for id in own {
+                self.pool.unload_page(&id);
+            }
+            self.save_and_render();
+        }
     }
 
     /// The service or tab that a view belongs to, and the service whose logins it uses.
@@ -89,11 +178,11 @@ impl AppController {
         }
     }
 
-    fn open_peek(ctrl: &Rc<RefCell<Self>>, source: &ViewId, url: &str) {
+    fn open_peek(ctrl: &Rc<RefCell<Self>>, source: &ViewId, service_id: Option<&str>, url: &str) {
         let id = new_id();
         {
             let mut c = ctrl.borrow_mut();
-            let Some((owner, service_id)) = c.origin_of(source) else {
+            let Some((owner, _)) = c.origin_of(source) else {
                 return;
             };
             // A link in a preview goes on in its place, and a view has one preview at a time.
@@ -109,7 +198,7 @@ impl AppController {
             if c.peeks.iter().filter(|p| p.owner == owner).count() >= MAX_PEEKS {
                 return;
             }
-            let service_id = c.state.link_service(service_id.as_deref(), url);
+            let service_id = c.state.link_service(service_id, url);
             c.add_peek(ctrl, &id, owner, opener, false, service_id, url);
         }
         Self::present_peek(ctrl, &id);

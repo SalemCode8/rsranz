@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
-use gtk::cairo;
+use gtk::{cairo, glib};
 use gtk::prelude::*;
 
 use crate::domain::catalog::SERVICE_CATALOG;
@@ -48,6 +49,26 @@ pub fn open_confirm_dialog(
     confirm_label: &str,
     on_confirm: impl Fn() + 'static,
 ) {
+    let labels = [confirm_label, "Cancel"];
+    let delay = Duration::ZERO;
+    open_question_dialog(parent, title, message, labels, "btn-danger", delay, move |confirmed| {
+        if confirmed {
+            on_confirm();
+        }
+    });
+}
+
+/// Closing it in any other way than with the first button is a no. The buttons wait for the `delay`,
+/// for a question that can appear under a click or a key press that was meant for a page.
+pub fn open_question_dialog(
+    parent: &gtk::Window,
+    title: &str,
+    message: &str,
+    [confirm_label, cancel_label]: [&str; 2],
+    confirm_class: &str,
+    delay: Duration,
+    on_answer: impl Fn(bool) + 'static,
+) {
     let dialog = gtk::Dialog::with_buttons(
         Some(title),
         Some(parent),
@@ -74,8 +95,8 @@ pub fn open_confirm_dialog(
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     footer.set_margin_top(6);
     let confirm_btn = gtk::Button::with_label(confirm_label);
-    confirm_btn.style_context().add_class("btn-danger");
-    let cancel_btn = gtk::Button::with_label("Cancel");
+    confirm_btn.style_context().add_class(confirm_class);
+    let cancel_btn = gtk::Button::with_label(cancel_label);
     cancel_btn.style_context().add_class("btn-secondary");
     for button in [&confirm_btn, &cancel_btn] {
         let dialog_weak = dialog.downgrade();
@@ -85,7 +106,17 @@ pub fn open_confirm_dialog(
             }
         });
     }
-    confirm_btn.connect_clicked(move |_| on_confirm());
+    let on_answer = Rc::new(RefCell::new(Some(on_answer)));
+    let answer = move |confirmed| {
+        if let Some(on_answer) = on_answer.take() {
+            on_answer(confirmed);
+        }
+    };
+    confirm_btn.connect_clicked({
+        let answer = answer.clone();
+        move |_| answer(true)
+    });
+    dialog.connect_response(move |_, _| answer(false));
     footer.pack_end(&confirm_btn, false, false, 0);
     footer.pack_end(&cancel_btn, false, false, 0);
     body.pack_start(&footer, false, false, 0);
@@ -93,6 +124,13 @@ pub fn open_confirm_dialog(
     dialog.show_all();
     dialog.present();
     cancel_btn.grab_focus();
+    if !delay.is_zero() {
+        footer.set_sensitive(false);
+        glib::timeout_add_local_once(delay, move || {
+            footer.set_sensitive(true);
+            cancel_btn.grab_focus();
+        });
+    }
 }
 
 /// Asks for the label of a new divider, or of an existing one if there is a `current` label.

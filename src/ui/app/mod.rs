@@ -16,6 +16,7 @@ mod tabs;
 mod tray;
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::io::Write;
 use std::rc::Rc;
 use std::time::Duration;
@@ -69,6 +70,8 @@ pub struct AppController {
     tab_bar: tabs::TabBar,
     tabs_unsaved: bool,
     tab_origins: TabOrigins,
+    /// Services whose new address was offered since the start.
+    offered_addresses: HashSet<String>,
     header_actions: gtk::Box,
     status_box: gtk::Box,
     status_shown: Vec<activity::Status>,
@@ -388,6 +391,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         header_box,
         tab_bar,
         tab_origins: TabOrigins::default(),
+        offered_addresses: HashSet::new(),
         tabs_unsaved: false,
         header_actions,
         status_box,

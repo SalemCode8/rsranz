@@ -995,6 +995,7 @@ mod tests {
             ServiceRuntime {
                 loading: false,
                 current_url: "https://app.slack.com".to_string(),
+                landing: Default::default(),
                 badge: BadgeCounts {
                     direct: 5,
                     indirect: false,

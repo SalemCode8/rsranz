@@ -22,7 +22,7 @@ use crate::platform::webkit_features::{is_for_clipboard, is_for_screen, is_main_
 use crate::ui::icons::{icon_button, Icon};
 
 /// A question can appear under a click or a key press that was meant for the page.
-const ANSWER_DELAY: Duration = Duration::from_secs(1);
+pub(super) const ANSWER_DELAY: Duration = Duration::from_secs(1);
 const SYNC_DELAY: Duration = Duration::from_millis(100);
 const BAR_MAX_WIDTH: i32 = 560;
 const BAR_MARGIN: i32 = 8;

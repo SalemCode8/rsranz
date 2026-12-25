@@ -4,7 +4,9 @@ use std::ops::Range;
 use url::{Host, Position, Url};
 
 use super::notification::one_line;
-use super::types::{is_safe_external_url, AppState, BrowserTab, DomainError, SearchEngine};
+use super::types::{
+    is_safe_external_url, normalize_service_url, AppState, BrowserTab, DomainError, SearchEngine,
+};
 
 /// Session folder of the tabs without a service. A loaded service never keeps this id.
 pub const TABS_SESSION: &str = "browser-tabs";
@@ -128,6 +130,83 @@ pub fn same_site(a: &str, b: &str) -> bool {
     is_safe_external_url(a)
         && is_safe_external_url(b)
         && matches!((Url::parse(a), Url::parse(b)), (Ok(a), Ok(b)) if a.origin() == b.origin())
+}
+
+/// Where the saved address of a service leads. Only the first load of a new view counts: the app
+/// starts that one, so no page on screen and no click can name another site.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Landing {
+    #[default]
+    Unknown,
+    Requested(String),
+    Loading { saved: String, at: String },
+    Reached { saved: String, landed: String },
+}
+
+impl Landing {
+    pub fn started(&mut self, url: &str) {
+        match self {
+            Self::Requested(saved) if saved == url => {
+                *self = Self::Loading { saved: url.to_string(), at: url.to_string() };
+            }
+            Self::Requested(_) | Self::Loading { .. } => *self = Self::Unknown,
+            _ => {}
+        }
+    }
+
+    pub fn redirected(&mut self, url: &str) {
+        match self {
+            // Anyone on the way could have chosen where it goes from there.
+            Self::Loading { at, .. } if loses_encryption(at, url) => *self = Self::Unknown,
+            Self::Loading { at, .. } => *at = url.to_string(),
+            _ => {}
+        }
+    }
+
+    pub fn committed(&mut self, url: &str) {
+        if let Self::Loading { saved, .. } = self {
+            *self = Self::Reached { saved: std::mem::take(saved), landed: url.to_string() };
+        }
+    }
+
+    /// After a load that failed, WebKit shows a page of its own.
+    pub fn finished(&mut self) {
+        if matches!(self, Self::Loading { .. }) {
+            *self = Self::Unknown;
+        }
+    }
+
+    /// The address to offer instead of the saved one, for a link to the site where that one leads.
+    pub fn new_address(&self, saved: &str, link: &str) -> Option<String> {
+        let landed = match self {
+            Self::Reached { saved: from, landed } if from == saved => landed,
+            _ => return None,
+        };
+        let is_offered = landed.len() < MAX_ADDRESS
+            && same_site(landed, link)
+            && !same_site(landed, saved)
+            && !loses_encryption(saved, landed);
+        let mut url = Url::parse(landed).ok().filter(|url| is_offered && !names_an_address(url))?;
+        let _ = (url.set_username(""), url.set_password(None));
+        // These parts can hold secrets.
+        url.set_query(None);
+        url.set_fragment(None);
+        Some(url.to_string())
+    }
+}
+
+fn loses_encryption(from: &str, to: &str) -> bool {
+    from.starts_with("https:") && to.starts_with("http:")
+}
+
+/// Whether an address holds another one. Sign-in pages do, to know where to go back to.
+fn names_an_address(url: &Url) -> bool {
+    let mut rest = url[Position::BeforePath..].to_ascii_lowercase();
+    while rest.contains("%25") {
+        rest = rest.replace("%25", "%");
+    }
+    // The second one is packed, with the address inside.
+    rest.replace("%3a", ":").replace("%2f", "/").contains("://") || rest.contains("samlrequest=")
 }
 
 /// An address to show. It is plain ASCII, so it holds no look-alike letters of other scripts and
@@ -390,6 +469,15 @@ impl AppState {
         }
     }
 
+    /// Moves a service to another address. Its tabs that are not on the new site lose its logins.
+    pub fn set_service_address(&mut self, service_id: &str, url: &str) -> Result<(), DomainError> {
+        let url = normalize_service_url(url)?;
+        let service = self.services.iter_mut().find(|service| service.id == service_id);
+        service.ok_or(DomainError::ServiceNotFound)?.url = url;
+        self.separate_foreign_tabs();
+        Ok(())
+    }
+
     /// The tabs of a deleted workspace come after those of the one that takes them.
     pub(super) fn move_tabs(&mut self, from_workspace: &str, to_workspace: &str) {
         let (mut moved, mut tabs): (Vec<_>, Vec<_>) =
@@ -504,6 +592,107 @@ mod tests {
             assert!(!same_site(site, other) && !same_site(other, site), "{other}");
         }
         assert!(!same_site("file:///a", "file:///a"));
+    }
+
+    fn landing(saved: &str, landed: &str) -> Landing {
+        let mut landing = Landing::Requested(saved.to_string());
+        landing.started(saved);
+        landing.committed(landed);
+        landing
+    }
+
+    #[test]
+    fn only_the_load_of_the_saved_address_tells_where_it_leads() {
+        let (saved, new) = ("https://old.test/", "https://new.test/");
+        let new_address = |landing: &Landing| landing.new_address(saved, "https://new.test/a");
+        assert_eq!(new_address(&landing(saved, new)).as_deref(), Some(new));
+
+        let mut later = landing(saved, new);
+        later.started("https://other.test/");
+        later.committed("https://other.test/");
+        assert_eq!(new_address(&later).as_deref(), Some(new));
+
+        // A page that starts a load still has its own address then, which can be the saved one.
+        for first in ["", "https://other.test/"] {
+            let mut later = Landing::Requested(saved.to_string());
+            later.committed(new);
+            later.started(first);
+            later.committed(saved);
+            later.started(saved);
+            later.committed(new);
+            assert_eq!(new_address(&later), None);
+        }
+        for leave in [|l: &mut Landing| l.started("https://new.test/"), Landing::finished] {
+            let mut left = Landing::Requested(saved.to_string());
+            left.started(saved);
+            leave(&mut left);
+            left.committed(new);
+            assert_eq!(new_address(&left), None);
+        }
+    }
+
+    #[test]
+    fn a_redirect_that_was_not_encrypted_on_its_way_is_not_trusted() {
+        let new = "https://new.test/";
+        for (saved, hops, offered) in [
+            ("https://old.test/", vec!["https://hop.test/", new], Some(new)),
+            ("https://old.test/", vec!["http://hop.test/", new], None),
+            ("http://old.test/", vec!["http://hop.test/", new], Some(new)),
+            ("http://old.test/", vec!["https://old.test/", "http://hop.test/", new], None),
+        ] {
+            let mut landing = Landing::Requested(saved.to_string());
+            landing.started(saved);
+            hops.iter().for_each(|hop| landing.redirected(hop));
+            landing.committed(new);
+            assert_eq!(landing.new_address(saved, new).as_deref(), offered, "{saved} {hops:?}");
+        }
+        let long = format!("{new}{}", "%25".repeat(MAX_ADDRESS));
+        assert_eq!(self::landing("https://old.test/", &long).new_address("https://old.test/", new), None);
+    }
+
+    #[test]
+    fn a_new_address_is_only_offered_for_a_link_to_a_safe_new_site() {
+        let link = "https://new.test/a";
+        for (saved, landed, link, offered) in [
+            ("https://old.test/", "https://new.test/in?token=1#part", link, Some("https://new.test/in")),
+            ("https://old.test/", "https://me:pw@new.test/", link, Some("https://new.test/")),
+            ("http://old.test/", "https://new.test/", link, Some("https://new.test/")),
+            ("http://new.test/", "https://new.test/", link, Some("https://new.test/")),
+            ("http://old.test/", "http://new.test/", "http://new.test/a", Some("http://new.test/")),
+            // Another site than the link, no other site at all, or one without encryption.
+            ("https://old.test/", "https://new.test/", "https://www.new.test/", None),
+            ("https://old.test/", "https://new.test/", "https://old.test/a", None),
+            ("https://new.test/", "https://new.test/home", link, None),
+            ("https://old.test/", "http://new.test/", "http://new.test/a", None),
+            ("https://old.test/", "about:blank", "about:blank", None),
+            // Sign-in pages name the address to go back to.
+            ("https://old.test/", "https://new.test/in?next=https%3A%2F%2Fold.test%2F", link, None),
+            ("https://old.test/", "https://new.test/in?next=https://old.test/", link, None),
+            ("https://old.test/", "https://new.test/in?q=a%3Dhttps%253A%252F%252Fold.test", link, None),
+            ("https://old.test/", "https://new.test/in#next=https://old.test/", link, None),
+            ("https://old.test/", "https://new.test/saml?SAMLRequest=fZJNT8Mw", link, None),
+        ] {
+            let found = landing(saved, landed).new_address(saved, link);
+            assert_eq!(found.as_deref(), offered, "{saved} {landed} {link}");
+        }
+        let edited = landing("https://old.test/", "https://new.test/");
+        assert_eq!(edited.new_address("https://edited.test/", link), None);
+    }
+
+    #[test]
+    fn a_service_with_a_new_address_gives_its_logins_only_to_the_new_site() {
+        let mut state = state();
+        open(&mut state, "old", "https://mail.test/a", Some("mail"));
+        open(&mut state, "other", "https://chat.test/a", Some("chat"));
+        assert!(state.set_service_address("mail", "ftp://new.test/").is_err());
+        assert!(state.set_service_address("gone", "https://new.test/").is_err());
+        state.set_service_address("mail", "https://new.test/").unwrap();
+        open(&mut state, "new", "https://new.test/a", Some("mail"));
+        let owner = |id: &str| state.tabs.iter().find(|tab| tab.id == id).unwrap().service_id.clone();
+        assert_eq!(owner("old"), None);
+        assert_eq!(owner("other").as_deref(), Some("chat"));
+        assert_eq!(owner("new").as_deref(), Some("mail"));
+        assert_eq!(state.services.iter().find(|s| s.id == "mail").unwrap().url, "https://new.test/");
     }
 
     #[test]

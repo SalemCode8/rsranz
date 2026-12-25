@@ -4,6 +4,8 @@ use serde_json::Value;
 use thiserror::Error;
 use url::Url;
 
+use super::tabs::Landing;
+
 pub const SPLIT_MIN_RATIO: f64 = 0.2;
 pub const SPLIT_MAX_RATIO: f64 = 0.8;
 
@@ -266,6 +268,7 @@ pub struct BadgeCounts {
 pub struct ServiceRuntime {
     pub loading: bool,
     pub current_url: String,
+    pub landing: Landing,
     pub badge: BadgeCounts,
 }
 

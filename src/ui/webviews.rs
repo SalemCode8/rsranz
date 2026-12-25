@@ -19,7 +19,7 @@ use webkit2gtk::{
 };
 
 use crate::domain::badge::parse_title_badge;
-use crate::domain::tabs::{same_site, TABS_SESSION};
+use crate::domain::tabs::{same_site, Landing, TABS_SESSION};
 use crate::domain::types::{
     is_allowed_webview_uri, is_safe_external_url, ServiceItem, ServiceOptions, ServiceRuntime,
     ShellCommand, ZoomStep,
@@ -325,6 +325,7 @@ impl WebViewPool {
             ServiceRuntime {
                 loading: true,
                 current_url: service.url.clone(),
+                landing: Landing::Requested(service.url.clone()),
                 badge: Default::default(),
             },
         );
@@ -380,6 +381,13 @@ impl WebViewPool {
                     let mut map = runtime.borrow_mut();
                     let entry = map.entry(svc_id.clone()).or_default();
                     entry.loading = loading;
+                    match event {
+                        LoadEvent::Started => entry.landing.started(&url),
+                        LoadEvent::Redirected => entry.landing.redirected(&url),
+                        LoadEvent::Committed => entry.landing.committed(&url),
+                        LoadEvent::Finished => entry.landing.finished(),
+                        _ => {}
+                    }
                     if !url.is_empty() {
                         entry.current_url = url;
                     }
@@ -607,6 +615,11 @@ impl WebViewPool {
         }
     }
 
+    /// The address to offer instead of the saved one of a service, for a link to its new site.
+    pub fn new_address(&self, service: &ServiceItem, link: &str) -> Option<String> {
+        self.runtime.borrow().get(&service.id)?.landing.new_address(&service.url, link)
+    }
+
     /// The service whose page has the keyboard focus, in any window.
     pub fn focused_service(&self) -> Option<String> {
         self.views.iter().find(|(_, view)| view.has_focus()).map(|(id, _)| id.clone())
@@ -628,6 +641,9 @@ impl WebViewPool {
                 apply_page_options(view, &service.options);
             }
             if service.url != previous.url && Some(view) == main_view {
+                if let Some(entry) = self.runtime.borrow_mut().get_mut(&service.id) {
+                    entry.landing = Landing::Unknown;
+                }
                 view.load_uri(&service.url);
             } else if reload {
                 view.reload();
