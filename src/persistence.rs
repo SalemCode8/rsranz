@@ -10,6 +10,7 @@ use crate::domain::state::sanitize_loaded_state;
 use crate::domain::types::AppState;
 
 const STATE_FILE: &str = "state.json";
+const DELETED_DIR: &str = "deleted";
 
 #[derive(Debug, Clone)]
 pub struct SessionPaths {
@@ -76,15 +77,37 @@ impl StateStore {
         Ok(paths)
     }
 
-    /// Permanently deletes the logins, site data and cache of a service.
+    /// Permanently deletes the logins, site data and cache of a service. WebKit may still be
+    /// writing to the folder, so a note for `finish_deletions` stays behind.
     pub fn remove_session(&self, service_id: &str) -> io::Result<()> {
         if !names_one_folder(service_id) {
             return Err(io::Error::new(ErrorKind::InvalidInput, "unusual service id"));
         }
+        let notes = self.base_dir.join(DELETED_DIR);
+        let noted = fs::create_dir_all(&notes).and_then(|()| fs::write(notes.join(service_id), ""));
         match fs::remove_dir_all(self.base_dir.join("sessions").join(service_id)) {
             Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
-            _ => Ok(()),
+            _ => noted,
         }
+    }
+
+    /// Finishes the deletions of earlier runs. Call it before any page is loaded.
+    pub fn finish_deletions(&self) -> io::Result<()> {
+        let notes = match fs::read_dir(self.base_dir.join(DELETED_DIR)) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+            notes => notes?,
+        };
+        let mut outcome = Ok(());
+        for note in notes {
+            let note = note?;
+            let finished = self
+                .remove_session(&note.file_name().to_string_lossy())
+                .and_then(|()| fs::remove_file(note.path()));
+            if finished.is_err() {
+                outcome = finished;
+            }
+        }
+        outcome
     }
 
     pub fn load(&self) -> AppState {
@@ -413,6 +436,49 @@ mod tests {
         store.remove_session("gone").unwrap();
         assert_eq!(dir_entries(&dir.join("sessions")), [dir.join("sessions/kept")]);
         assert!(store.session_paths("kept").cookie_file.is_file());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_deletions_removes_what_was_written_after_a_deletion() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        store.finish_deletions().unwrap();
+        store.create_session("kept").unwrap();
+        store.create_session("gone").unwrap();
+        store.remove_session("gone").unwrap();
+        let late = store.create_session("gone").unwrap();
+        fs::write(&late.cookie_file, "db").unwrap();
+        store.finish_deletions().unwrap();
+        assert_eq!(dir_entries(&dir.join("sessions")), [dir.join("sessions/kept")]);
+
+        store.create_session("gone").unwrap();
+        store.finish_deletions().unwrap();
+        assert!(dir.join("sessions/gone").is_dir(), "a finished deletion must not run again");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_deletions_keeps_trying_after_a_failure() {
+        let dir = temp_dir();
+        let store = StateStore::with_base_dir(&dir);
+        for id in ["a", "stuck", "z"] {
+            let paths = store.create_session(id).unwrap();
+            fs::write(&paths.cookie_file, "db").unwrap();
+        }
+        let stuck = store.session_paths("stuck").data_dir;
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(store.remove_session("stuck").is_err());
+        for id in ["a", "z"] {
+            store.remove_session(id).unwrap();
+            store.create_session(id).unwrap();
+        }
+        assert!(store.finish_deletions().is_err());
+        assert_eq!(dir_entries(&dir.join("sessions")), [dir.join("sessions/stuck")]);
+
+        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o700)).unwrap();
+        store.finish_deletions().unwrap();
+        assert!(dir_entries(&dir.join("sessions")).is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::cairo;
 use gtk::gdk;
@@ -19,6 +20,9 @@ use crate::domain::types::{
     is_allowed_webview_uri, is_safe_external_url, ServiceItem, ServiceRuntime, ShellCommand,
 };
 use crate::persistence::StateStore;
+
+const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
+const DELETE_REPEATS: u32 = 5;
 
 pub struct WebViewCallbacks {
     pub on_runtime_changed: Rc<dyn Fn()>,
@@ -319,9 +323,22 @@ impl WebViewPool {
 
     pub fn destroy_service(&mut self, service_id: &str) {
         self.hibernate(service_id);
-        if let Err(err) = self.store.remove_session(service_id) {
-            let _ = writeln!(std::io::stderr(), "Could not delete all data of a service: {err}");
-        }
+        // WebKit writes for a moment longer, which can stop a deletion or bring files back.
+        let store = self.store.clone();
+        let id = service_id.to_string();
+        let _ = store.remove_session(&id);
+        let mut repeats = 0;
+        glib::timeout_add_local(DELETE_REPEAT_INTERVAL, move || {
+            let deleted = store.remove_session(&id);
+            repeats += 1;
+            if repeats < DELETE_REPEATS {
+                return glib::ControlFlow::Continue;
+            }
+            if let Err(err) = deleted {
+                let _ = writeln!(std::io::stderr(), "Could not delete all data of a service: {err}");
+            }
+            glib::ControlFlow::Break
+        });
         self.favicons.remove(service_id);
         self.runtime.borrow_mut().remove(service_id);
     }

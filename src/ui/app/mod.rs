@@ -87,6 +87,9 @@ fn maximize_once_mapped(window: &gtk::ApplicationWindow) {
 
 pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let store = StateStore::from_env();
+    if let Err(err) = store.finish_deletions() {
+        let _ = writeln!(std::io::stderr(), "Could not delete all data of a service: {err}");
+    }
     let initial_state = store.load();
     let last_active_service = initial_state.active_service_id.clone();
     let start_minimized = initial_state.settings.start_minimized;
