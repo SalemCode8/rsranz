@@ -3,13 +3,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use gtk::glib;
 use thiserror::Error;
 
 use crate::domain::types::AppState;
-use crate::persistence::StateStore;
+use crate::persistence::{names_one_folder, StateStore};
 
 // Of everything WebKit keeps under cache/, only this is a download cache. CacheStorage holds
 // files that sites stored themselves, and hsts-storage.sqlite keeps sites on https.
@@ -53,8 +53,7 @@ pub fn versions() -> [(&'static str, String); 3] {
 
 /// The one folder that clearing may touch, or `None` if there is no cache yet.
 pub fn http_cache_dir(store: &StateStore, service_id: &str) -> Result<Option<PathBuf>, CacheError> {
-    let first = Path::new(service_id).components().next();
-    if service_id.contains('/') || !matches!(first, Some(Component::Normal(_))) {
+    if !names_one_folder(service_id) {
         return Err(CacheError::UnsafeId);
     }
     let cache = store.session_paths(service_id).cache_dir;

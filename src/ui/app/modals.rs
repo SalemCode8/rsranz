@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
 
 use super::AppController;
@@ -9,7 +10,8 @@ use crate::domain::types::{ServiceItem, Workspace};
 use crate::platform::autostart;
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
-    open_service_dialog, open_workspace_dialog, ServiceDialogAction, WorkspaceDialogAction,
+    open_confirm_dialog, open_service_dialog, open_workspace_dialog, ServiceDialogAction,
+    WorkspaceDialogAction,
 };
 use crate::ui::settings::{open_settings_dialog, SettingChange};
 
@@ -124,16 +126,10 @@ impl AppController {
         }
         {
             let ctrl = Rc::clone(ctrl);
-            let svc_id = service.id.clone();
+            let svc = service.clone();
             add_item(
-                "Delete service",
-                Box::new(move || {
-                    let mut c = ctrl.borrow_mut();
-                    if c.state.delete_service(&svc_id).is_ok() {
-                        c.pool.destroy_service(&svc_id);
-                        c.save_and_render();
-                    }
-                }),
+                "Delete service…",
+                Box::new(move || AppController::confirm_delete_service(&ctrl, &svc)),
             );
         }
 
@@ -194,6 +190,7 @@ impl AppController {
             )
         };
         let svc_id = service.id.clone();
+        let deletable = service.clone();
         let ctrl = Rc::clone(ctrl);
         open_service_dialog(
             &window,
@@ -203,9 +200,9 @@ impl AppController {
             &workspaces,
             &active_ws_id,
             move |action| {
-                let mut c = ctrl.borrow_mut();
                 match action {
                     ServiceDialogAction::Save(form) => {
+                        let mut c = ctrl.borrow_mut();
                         if let Ok(prev_url) = c.state.update_service(
                             &svc_id,
                             ServiceUpdate {
@@ -226,11 +223,32 @@ impl AppController {
                         }
                     }
                     ServiceDialogAction::Delete => {
-                        if c.state.delete_service(&svc_id).is_ok() {
-                            c.pool.destroy_service(&svc_id);
-                            c.save_and_render();
-                        }
+                        // Once the edit dialog has closed: a second modal dialog would keep it open.
+                        let ctrl = Rc::clone(&ctrl);
+                        let service = deletable.clone();
+                        glib::idle_add_local_once(move || {
+                            AppController::confirm_delete_service(&ctrl, &service);
+                        });
                     }
+                }
+            },
+        );
+    }
+
+    fn confirm_delete_service(ctrl: &Rc<RefCell<Self>>, service: &ServiceItem) {
+        let window = ctrl.borrow().window.clone();
+        let ctrl = Rc::clone(ctrl);
+        let svc_id = service.id.clone();
+        open_confirm_dialog(
+            &window,
+            &format!("Delete {}?", service.name),
+            "Its saved logins, site data and cache on this computer are deleted for good.",
+            "Delete service",
+            move || {
+                let mut c = ctrl.borrow_mut();
+                if c.state.delete_service(&svc_id).is_ok() {
+                    c.pool.destroy_service(&svc_id);
+                    c.save_and_render();
                 }
             },
         );

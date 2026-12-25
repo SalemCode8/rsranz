@@ -319,8 +319,8 @@ impl WebViewPool {
 
     pub fn destroy_service(&mut self, service_id: &str) {
         self.hibernate(service_id);
-        if let Err(err) = self.store.remove_cookies(service_id) {
-            let _ = writeln!(std::io::stderr(), "Could not remove saved logins: {err}");
+        if let Err(err) = self.store.remove_session(service_id) {
+            let _ = writeln!(std::io::stderr(), "Could not delete all data of a service: {err}");
         }
         self.favicons.remove(service_id);
         self.runtime.borrow_mut().remove(service_id);

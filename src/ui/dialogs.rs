@@ -25,6 +25,60 @@ pub enum ServiceDialogAction {
     Delete,
 }
 
+pub fn open_confirm_dialog(
+    parent: &gtk::ApplicationWindow,
+    title: &str,
+    message: &str,
+    confirm_label: &str,
+    on_confirm: impl Fn() + 'static,
+) {
+    let dialog = gtk::Dialog::with_buttons(
+        Some(title),
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        &[],
+    );
+    dialog.set_resizable(false);
+    if parent.style_context().has_class("theme-dark") {
+        dialog.style_context().add_class("theme-dark");
+    }
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.style_context().add_class("dialog-body");
+    dialog.content_area().add(&body);
+
+    for text in [title, message] {
+        let label = gtk::Label::new(Some(text));
+        label.set_xalign(0.0);
+        label.set_line_wrap(true);
+        label.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        label.set_max_width_chars(52);
+        body.pack_start(&label, false, false, 0);
+    }
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.set_margin_top(6);
+    let confirm_btn = gtk::Button::with_label(confirm_label);
+    confirm_btn.style_context().add_class("btn-danger");
+    let cancel_btn = gtk::Button::with_label("Cancel");
+    cancel_btn.style_context().add_class("btn-secondary");
+    for button in [&confirm_btn, &cancel_btn] {
+        let dialog_weak = dialog.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+    }
+    confirm_btn.connect_clicked(move |_| on_confirm());
+    footer.pack_end(&confirm_btn, false, false, 0);
+    footer.pack_end(&cancel_btn, false, false, 0);
+    body.pack_start(&footer, false, false, 0);
+
+    dialog.show_all();
+    dialog.present();
+    cancel_btn.grab_focus();
+}
+
 pub fn open_service_dialog(
     parent: &gtk::ApplicationWindow,
     existing: Option<&ServiceItem>,
@@ -242,7 +296,7 @@ pub fn open_service_dialog(
     let on_done = Rc::new(on_done);
 
     if is_edit {
-        let delete_btn = gtk::Button::with_label("Delete service");
+        let delete_btn = gtk::Button::with_label("Delete service…");
         delete_btn.style_context().add_class("btn-danger");
         let dialog_weak = dialog.downgrade();
         let on_done = Rc::clone(&on_done);
