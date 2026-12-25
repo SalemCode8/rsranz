@@ -2,6 +2,7 @@ mod commands;
 mod header;
 mod modals;
 mod rail;
+mod rail_drag;
 mod stage;
 mod tray;
 
@@ -14,7 +15,7 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
 use crate::domain::types::{
-    AppState, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    AppState, RailEntry, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::persistence::StateStore;
 use crate::platform::tray::Tray;
@@ -22,6 +23,8 @@ use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::webviews::{match_shell_shortcut, WebViewCallbacks, WebViewPool};
 
 const MAX_RECENT: usize = 12;
+const RAIL_WIDTH: i32 = 68;
+const COMPACT_RAIL_WIDTH: i32 = 50;
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(400);
 const BACKGROUND_LOAD_INTERVAL: Duration = Duration::from_millis(250);
 /// About 10 s, so that a page that never finishes does not hold up the others.
@@ -34,8 +37,16 @@ pub struct AppController {
     state: AppState,
     recent_ids: Vec<String>,
     window: gtk::ApplicationWindow,
+    root: gtk::Box,
+    rail: gtk::Box,
     workspace_btn_box: gtk::Box,
     services_box: gtk::Box,
+    /// The workspace that the rail shows, and one entry for each child of `services_box`.
+    rail_shown: (String, Vec<RailEntry>),
+    /// While an item is pressed or dragged, the rail is not rebuilt: that would destroy its widget.
+    rail_pressed: Rc<Cell<bool>>,
+    rail_drag: Option<RailEntry>,
+    rail_outdated: bool,
     theme_btn: gtk::Button,
     header_box: gtk::Box,
     stage_box: gtk::Box,
@@ -85,6 +96,15 @@ fn maximize_once_mapped(window: &gtk::ApplicationWindow) {
     handler.set(Some(id));
 }
 
+fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    let context = widget.style_context();
+    if on {
+        context.add_class(class);
+    } else {
+        context.remove_class(class);
+    }
+}
+
 pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let store = StateStore::from_env();
     if let Err(err) = store.finish_deletions() {
@@ -102,9 +122,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     root.style_context().add_class("app-root");
     window.add(&root);
 
-    // Left rail (68px, soft macOS light gray).
     let rail = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    rail.set_size_request(68, -1);
     rail.set_hexpand(false);
     rail.set_halign(gtk::Align::Start);
     rail.style_context().add_class("rail");
@@ -219,8 +237,14 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         state: initial_state,
         recent_ids: Vec::new(),
         window: window.clone(),
+        root: root.clone(),
+        rail,
         workspace_btn_box,
         services_box,
+        rail_shown: Default::default(),
+        rail_pressed: Default::default(),
+        rail_drag: None,
+        rail_outdated: false,
         theme_btn: theme_btn.clone(),
         header_box,
         stage_box,
@@ -235,6 +259,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
     controller.borrow_mut().self_ref = Some(Rc::clone(&controller));
+
+    AppController::accept_rail_drops(&controller, scrolled_services.vadjustment());
 
     // Rail buttons.
     {
@@ -345,6 +371,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);
     root.show_all();
+    controller.borrow().sync_layout();
     if start_minimized {
         AppController::guard_hidden_window(Rc::downgrade(&controller), true);
     } else {
@@ -441,6 +468,24 @@ impl AppController {
         if let Some(settings) = gtk::Settings::default() {
             settings.set_gtk_application_prefer_dark_theme(is_dark);
         }
+    }
+
+    fn sync_layout(&self) {
+        let settings = &self.state.settings;
+        self.root.reorder_child(&self.rail, i32::from(settings.rail_on_right));
+        set_class(&self.rail, "is-right", settings.rail_on_right);
+        set_class(&self.rail, "is-compact", settings.compact_tiles);
+        let width = if settings.compact_tiles { COMPACT_RAIL_WIDTH } else { RAIL_WIDTH };
+        self.rail.set_size_request(width, -1);
+        self.rail.set_visible(!settings.rail_collapsed);
+    }
+
+    /// Applies the layout settings. The stage is left alone, so that no page is touched.
+    fn relayout(&mut self) {
+        self.sync_layout();
+        self.render_workspace_switcher();
+        self.render_rail();
+        self.render_header();
     }
 
     fn render_all(&mut self) {

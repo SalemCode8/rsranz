@@ -3,7 +3,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use super::AppController;
-use crate::domain::types::{ServiceItem, ThemeMode};
+use crate::domain::types::{ServiceItem, ShellCommand, ThemeMode};
 use crate::ui::favicon::{build_color_dot, build_favicon_area};
 use crate::ui::icons::{build_colored_icon, build_icon, icon_button, workspace_icon, Icon};
 
@@ -15,6 +15,31 @@ impl AppController {
         let Some(ctrl) = self.self_rc() else {
             return;
         };
+
+        let rail_on_right = self.state.settings.rail_on_right;
+        let rail_btn = icon_button(
+            if rail_on_right { Icon::RailRight } else { Icon::RailLeft },
+            14,
+            None,
+            Some(if self.state.settings.rail_collapsed {
+                "Show sidebar (Ctrl+B)"
+            } else {
+                "Hide sidebar (Ctrl+B)"
+            }),
+        );
+        rail_btn.style_context().add_class("pill-btn");
+        rail_btn.style_context().add_class("is-icon");
+        {
+            let ctrl = Rc::clone(&ctrl);
+            rail_btn.connect_clicked(move |_| {
+                AppController::dispatch_command(&ctrl, ShellCommand::ToggleRail);
+            });
+        }
+        if rail_on_right {
+            self.header_box.pack_end(&rail_btn, false, false, 0);
+        } else {
+            self.header_box.pack_start(&rail_btn, false, false, 0);
+        }
 
         let active_service = self.state.active_service().cloned();
         let active_ws = self.state.active_workspace().cloned();

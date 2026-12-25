@@ -79,6 +79,71 @@ pub fn open_confirm_dialog(
     cancel_btn.grab_focus();
 }
 
+/// Asks for the label of a new divider, or of an existing one if there is a `current` label.
+pub fn open_divider_dialog(
+    parent: &gtk::ApplicationWindow,
+    current: Option<&str>,
+    on_done: impl Fn(&str) + 'static,
+) {
+    let title = if current.is_some() { "Rename divider" } else { "Add divider" };
+    let dialog = gtk::Dialog::with_buttons(
+        Some(title),
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        &[],
+    );
+    dialog.set_default_size(360, -1);
+    dialog.set_resizable(false);
+    if parent.style_context().has_class("theme-dark") {
+        dialog.style_context().add_class("theme-dark");
+    }
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    body.style_context().add_class("dialog-body");
+    dialog.content_area().add(&body);
+
+    let entry = gtk::Entry::new();
+    entry.set_text(current.unwrap_or(""));
+    let label = gtk::Label::new(Some("Label (optional)"));
+    label.set_halign(gtk::Align::Start);
+    label.style_context().add_class("field-label");
+    label.set_mnemonic_widget(Some(&entry));
+    body.pack_start(&label, false, false, 0);
+    body.pack_start(&entry, false, false, 0);
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.set_margin_top(14);
+    let save_btn = gtk::Button::with_label(if current.is_some() { "Save changes" } else { title });
+    save_btn.style_context().add_class("btn-primary");
+    let cancel_btn = gtk::Button::with_label("Cancel");
+    cancel_btn.style_context().add_class("btn-secondary");
+    {
+        let entry = entry.clone();
+        save_btn.connect_clicked(move |_| on_done(&entry.text()));
+    }
+    for button in [&save_btn, &cancel_btn] {
+        let dialog_weak = dialog.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+        footer.pack_end(button, false, false, 0);
+    }
+    {
+        let save_btn = save_btn.downgrade();
+        entry.connect_activate(move |_| {
+            if let Some(button) = save_btn.upgrade() {
+                button.clicked();
+            }
+        });
+    }
+    body.pack_start(&footer, false, false, 0);
+
+    dialog.show_all();
+    dialog.present();
+    entry.grab_focus();
+}
+
 pub fn open_service_dialog(
     parent: &gtk::ApplicationWindow,
     existing: Option<&ServiceItem>,

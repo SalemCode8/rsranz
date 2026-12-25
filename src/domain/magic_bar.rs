@@ -44,6 +44,7 @@ pub enum MagicBarAction {
     ReloadService(String),
     ToggleTheme,
     OpenSettings,
+    ToggleRail,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,6 +380,23 @@ pub fn build_magic_bar_items(
             shortcut: None,
             status_tag: None,
             action: MagicBarAction::ToggleTheme,
+        },
+        MagicBarItem {
+            id: "act:toggle-rail".to_string(),
+            group: MagicBarGroup::Actions,
+            title: if state.settings.rail_collapsed {
+                "Show sidebar".to_string()
+            } else {
+                "Hide sidebar".to_string()
+            },
+            subtitle: "The bar with your workspaces and services".to_string(),
+            keywords: vec!["collapse".to_string(), "expand".to_string(), "rail".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: Some("Ctrl+B".to_string()),
+            status_tag: None,
+            action: MagicBarAction::ToggleRail,
         },
         MagicBarItem {
             id: "act:settings".to_string(),
@@ -916,6 +934,20 @@ mod tests {
         let unsafe_js =
             build_magic_bar_items(&state, &HashMap::new(), &[], "javascript:alert(1)");
         assert!(!unsafe_js.items.iter().any(|i| i.id == "act:quick-add-url"));
+    }
+
+    #[test]
+    fn sidebar_action_names_what_it_will_do() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let found = |state: &AppState| {
+            build_magic_bar_items(state, &HashMap::new(), &[], "> sidebar").items[0].clone()
+        };
+        let item = found(&state);
+        assert_eq!(item.title, "Hide sidebar");
+        assert_eq!(item.shortcut.as_deref(), Some("Ctrl+B"));
+        assert_eq!(item.action, MagicBarAction::ToggleRail);
+        state.settings.rail_collapsed = true;
+        assert_eq!(found(&state).title, "Show sidebar");
     }
 
     #[test]

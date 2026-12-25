@@ -4,9 +4,9 @@ use uuid::Uuid;
 
 use super::types::{
     derive_initials, normalize_service_url, normalize_workspace_icon, AppSettings, AppState,
-    DomainError, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode, WindowGeometry, Workspace,
-    DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO, SPLIT_MIN_RATIO, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
-    WORKSPACE_COLORS, ZOOM_MAX_PERCENT, ZOOM_MIN_PERCENT,
+    DomainError, RailEntry, RailSeparator, ServiceItem, ServiceOptions, SplitState, ThemeMode,
+    WindowGeometry, Workspace, DEFAULT_WORKSPACE_ICON, SPLIT_MAX_RATIO, SPLIT_MIN_RATIO,
+    WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH, WORKSPACE_COLORS, ZOOM_MAX_PERCENT, ZOOM_MIN_PERCENT,
 };
 
 pub fn new_id() -> String {
@@ -86,6 +86,10 @@ impl AppState {
             .or_else(|| self.workspaces.first())
     }
 
+    pub fn other_workspaces(&self, workspace_id: &str) -> Vec<Workspace> {
+        self.workspaces.iter().filter(|ws| ws.id != workspace_id).cloned().collect()
+    }
+
     pub fn active_service(&self) -> Option<&ServiceItem> {
         let id = self.active_service_id.as_deref()?;
         self.services.iter().find(|s| s.id == id)
@@ -96,6 +100,154 @@ impl AppState {
             .iter()
             .filter(|s| s.workspace_id == workspace_id)
             .collect()
+    }
+
+    /// The services and dividers of a workspace from top to bottom.
+    pub fn rail_entries(&self, workspace_id: &str) -> Vec<RailEntry> {
+        let services = self.services_in_workspace(workspace_id);
+        let end = services.len();
+        let mut entries = Vec::new();
+        for index in 0..=end {
+            entries.extend(
+                self.separators
+                    .iter()
+                    .filter(|s| s.workspace_id == workspace_id && s.position.min(end) == index)
+                    .map(|s| RailEntry::Separator(s.id.clone())),
+            );
+            entries.extend(services.get(index).map(|s| RailEntry::Service(s.id.clone())));
+        }
+        entries
+    }
+
+    /// Saves the order of a rail. Its services must already belong to the workspace.
+    fn set_rail_entries(&mut self, workspace_id: &str, entries: &[RailEntry]) {
+        let mut service_ids = Vec::new();
+        for entry in entries {
+            match entry {
+                RailEntry::Service(id) => service_ids.push(id.clone()),
+                RailEntry::Separator(id) => {
+                    if let Some(index) = self.separators.iter().position(|s| &s.id == id) {
+                        // Dividers at the same position are in the order of the list.
+                        let mut separator = self.separators.remove(index);
+                        separator.workspace_id = workspace_id.to_string();
+                        separator.position = service_ids.len();
+                        self.separators.push(separator);
+                    }
+                }
+            }
+        }
+        self.reorder_services(workspace_id, &service_ids);
+    }
+
+    fn workspace_of(&self, entry: &RailEntry) -> Option<String> {
+        match entry {
+            RailEntry::Service(id) => self
+                .services
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.workspace_id.clone()),
+            RailEntry::Separator(id) => self
+                .separators
+                .iter()
+                .find(|s| &s.id == id)
+                .map(|s| s.workspace_id.clone()),
+        }
+    }
+
+    pub fn move_rail_entry(&mut self, entry: &RailEntry, delta: isize) {
+        let Some(workspace_id) = self.workspace_of(entry) else {
+            return;
+        };
+        let mut entries = self.rail_entries(&workspace_id);
+        let Some(index) = entries.iter().position(|e| e == entry) else {
+            return;
+        };
+        let Some(target) = index.checked_add_signed(delta).filter(|t| *t < entries.len()) else {
+            return;
+        };
+        entries.swap(index, target);
+        self.set_rail_entries(&workspace_id, &entries);
+    }
+
+    /// Moves an item before another one of the workspace, or to its end.
+    pub fn place_in_rail(
+        &mut self,
+        entry: &RailEntry,
+        workspace_id: &str,
+        before: Option<&RailEntry>,
+    ) {
+        let Some(source_id) = self.workspace_of(entry) else {
+            return;
+        };
+        if before == Some(entry) || !self.workspaces.iter().any(|ws| ws.id == workspace_id) {
+            return;
+        }
+        let mut source = self.rail_entries(&source_id);
+        source.retain(|e| e != entry);
+        let mut target = if source_id == workspace_id {
+            source.clone()
+        } else {
+            self.rail_entries(workspace_id)
+        };
+        let index = before
+            .and_then(|before| target.iter().position(|e| e == before))
+            .unwrap_or(target.len());
+        target.insert(index, entry.clone());
+
+        if source_id != workspace_id {
+            if let RailEntry::Service(id) = entry {
+                if let Some(service) = self.services.iter_mut().find(|s| &s.id == id) {
+                    service.workspace_id = workspace_id.to_string();
+                }
+            }
+            self.set_rail_entries(&source_id, &source);
+        }
+        self.set_rail_entries(workspace_id, &target);
+
+        if let RailEntry::Service(id) = entry {
+            if self.active_service_id.as_ref() == Some(id)
+                && workspace_id != self.active_workspace_id
+            {
+                self.active_service_id =
+                    first_service_in_workspace(&self.services, &self.active_workspace_id);
+            }
+            if source_id != workspace_id && self.split_involves(id) {
+                self.disable_split();
+            }
+        }
+    }
+
+    pub fn add_separator(
+        &mut self,
+        label: &str,
+        above_service_id: &str,
+        make_id: impl FnOnce() -> String,
+    ) {
+        let above = RailEntry::Service(above_service_id.to_string());
+        let Some(workspace_id) = self.workspace_of(&above) else {
+            return;
+        };
+        let position = self
+            .services_in_workspace(&workspace_id)
+            .iter()
+            .take_while(|s| s.id != above_service_id)
+            .count();
+        self.separators.push(RailSeparator {
+            id: make_id(),
+            workspace_id,
+            label: label.trim().to_string(),
+            position,
+        });
+    }
+
+    pub fn rename_separator(&mut self, separator_id: &str, label: &str) {
+        if let Some(separator) = self.separators.iter_mut().find(|s| s.id == separator_id) {
+            separator.label = label.trim().to_string();
+        }
+    }
+
+    pub fn delete_separator(&mut self, separator_id: &str) {
+        self.separators.retain(|s| s.id != separator_id);
     }
 
     pub fn is_popped_out(&self, service_id: &str) -> bool {
@@ -182,12 +334,15 @@ impl AppState {
         };
         self.workspaces.remove(pos);
         let fallback_id = self.workspaces[0].id.clone();
+        let mut entries = self.rail_entries(&fallback_id);
+        entries.extend(self.rail_entries(workspace_id));
 
         for service in &mut self.services {
             if service.workspace_id == workspace_id {
                 service.workspace_id = fallback_id.clone();
             }
         }
+        self.set_rail_entries(&fallback_id, &entries);
         if self.active_workspace_id == workspace_id {
             self.active_workspace_id = fallback_id;
         }
@@ -300,7 +455,6 @@ impl AppState {
             moved_workspace = service.workspace_id != update.workspace_id;
             service.name = trimmed_name.to_string();
             service.url = url;
-            service.workspace_id = update.workspace_id.to_string();
             if !update.color.trim().is_empty() {
                 service.color = update.color.trim().to_string();
             }
@@ -319,15 +473,8 @@ impl AppState {
         }
 
         if moved_workspace {
-            if self.active_service_id.as_deref() == Some(service_id)
-                && update.workspace_id != self.active_workspace_id
-            {
-                self.active_service_id =
-                    first_service_in_workspace(&self.services, &self.active_workspace_id);
-            }
-            if self.split_involves(service_id) {
-                self.disable_split();
-            }
+            let entry = RailEntry::Service(service_id.to_string());
+            self.place_in_rail(&entry, update.workspace_id, None);
         }
         Ok(previous_url)
     }
@@ -336,7 +483,11 @@ impl AppState {
         let Some(pos) = self.services.iter().position(|s| s.id == service_id) else {
             return Err(DomainError::ServiceNotFound);
         };
+        let workspace_id = self.services[pos].workspace_id.clone();
+        let mut entries = self.rail_entries(&workspace_id);
+        entries.retain(|e| !matches!(e, RailEntry::Service(id) if id == service_id));
         self.services.remove(pos);
+        self.set_rail_entries(&workspace_id, &entries);
         remove_id(&mut self.popped_out_ids, service_id);
         remove_id(&mut self.hibernated_ids, service_id);
         if self.active_service_id.as_deref() == Some(service_id) {
@@ -352,7 +503,7 @@ impl AppState {
         Ok(())
     }
 
-    pub fn reorder_services(&mut self, workspace_id: &str, ordered_ids: &[String]) {
+    fn reorder_services(&mut self, workspace_id: &str, ordered_ids: &[String]) {
         let ws_items: Vec<ServiceItem> = self
             .services
             .iter()
@@ -387,32 +538,6 @@ impl AppState {
                 cursor += 1;
             }
         }
-    }
-
-    pub fn move_service_relative(&mut self, service_id: &str, delta: isize) {
-        let Some(workspace_id) = self
-            .services
-            .iter()
-            .find(|s| s.id == service_id)
-            .map(|s| s.workspace_id.clone())
-        else {
-            return;
-        };
-        let mut ids: Vec<String> = self
-            .services
-            .iter()
-            .filter(|s| s.workspace_id == workspace_id)
-            .map(|s| s.id.clone())
-            .collect();
-        let Some(index) = ids.iter().position(|id| id == service_id) else {
-            return;
-        };
-        let target = index as isize + delta;
-        if target < 0 || target >= ids.len() as isize {
-            return;
-        }
-        ids.swap(index, target as usize);
-        self.reorder_services(&workspace_id, &ids);
     }
 
     pub fn activate_service(&mut self, service_id: &str) -> Result<(), DomainError> {
@@ -883,6 +1008,208 @@ mod tests {
         state.reorder_services(&ws1, &[c.clone(), a.clone(), b.clone()]);
         let ids: Vec<&str> = state.services.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec![c.as_str(), a.as_str(), b.as_str(), d.as_str()]);
+    }
+
+    fn service(id: &str) -> RailEntry {
+        RailEntry::Service(id.to_string())
+    }
+
+    fn divider(id: &str) -> RailEntry {
+        RailEntry::Separator(id.to_string())
+    }
+
+    /// Workspace `w` with the services a, b, c and a divider `-` above b, then workspace `x`
+    /// with the service d. `w` is active.
+    fn state_with_divider() -> AppState {
+        let mut state = AppState::initial_with_id(|| "w".to_string());
+        for id in ["a", "b", "c"] {
+            state.create_service(id, "a.test", None, "", "", false, || id.to_string()).unwrap();
+        }
+        state.create_workspace("X", "", "", || "x".to_string()).unwrap();
+        state.create_service("d", "a.test", None, "", "", false, || "d".to_string()).unwrap();
+        state.activate_workspace("w").unwrap();
+        state.add_separator(" Work ", "b", || "-".to_string());
+        state
+    }
+
+    #[test]
+    fn a_new_divider_sits_right_above_its_service() {
+        let mut state = state_with_divider();
+        state.add_separator("", "b", || "=".to_string());
+        let expected = [service("a"), divider("-"), divider("="), service("b"), service("c")];
+        assert_eq!(state.rail_entries("w"), expected);
+        assert_eq!(state.rail_entries("x"), [service("d")]);
+        assert_eq!(state.separators[0].label, "Work");
+
+        state.rename_separator("-", " Home ");
+        assert_eq!(state.separators[0].label, "Home");
+        state.delete_separator("-");
+        state.add_separator("", "no-such-service", || "lost".to_string());
+        assert_eq!(state.rail_entries("w"), [service("a"), divider("="), service("b"), service("c")]);
+    }
+
+    #[test]
+    fn moving_up_and_down_goes_through_dividers_and_stops_at_the_ends() {
+        let mut state = state_with_divider();
+        state.move_rail_entry(&service("b"), -1);
+        assert_eq!(
+            state.rail_entries("w"),
+            [service("a"), service("b"), divider("-"), service("c")]
+        );
+        state.move_rail_entry(&divider("-"), 1);
+        state.move_rail_entry(&divider("-"), 1);
+        state.move_rail_entry(&service("a"), -1);
+        assert_eq!(
+            state.rail_entries("w"),
+            [service("a"), service("b"), service("c"), divider("-")]
+        );
+    }
+
+    #[test]
+    fn a_dropped_item_lands_before_its_target_or_at_the_end() {
+        let mut state = state_with_divider();
+        state.place_in_rail(&service("c"), "w", Some(&divider("-")));
+        assert_eq!(
+            state.rail_entries("w"),
+            [service("a"), service("c"), divider("-"), service("b")]
+        );
+        state.place_in_rail(&divider("-"), "w", Some(&service("a")));
+        state.place_in_rail(&service("a"), "w", None);
+        let expected = [divider("-"), service("c"), service("b"), service("a")];
+        assert_eq!(state.rail_entries("w"), expected);
+
+        state.place_in_rail(&service("c"), "w", Some(&service("c")));
+        state.place_in_rail(&service("c"), "no-such-workspace", None);
+        state.place_in_rail(&service("gone"), "w", None);
+        assert_eq!(state.rail_entries("w"), expected);
+    }
+
+    #[test]
+    fn moving_the_active_service_to_another_workspace_activates_the_next_one() {
+        let mut state = state_with_divider();
+        state.enable_split("a", "b", None).unwrap();
+        state.place_in_rail(&service("a"), "x", Some(&service("d")));
+        assert_eq!(state.rail_entries("w"), [divider("-"), service("b"), service("c")]);
+        assert_eq!(state.rail_entries("x"), [service("a"), service("d")]);
+        assert_eq!(state.active_workspace_id, "w");
+        assert_eq!(state.active_service_id.as_deref(), Some("b"));
+        assert!(!state.split.enabled);
+    }
+
+    #[test]
+    fn dividers_follow_the_services_of_a_deleted_workspace() {
+        let mut state = state_with_divider();
+        state.add_separator("", "d", || "=".to_string());
+        state.delete_workspace("w").unwrap();
+        assert_eq!(
+            state.rail_entries("x"),
+            [divider("="), service("d"), service("a"), divider("-"), service("b"), service("c")]
+        );
+    }
+
+    /// Compares every operation with a plain list per workspace.
+    #[test]
+    fn no_operation_loses_duplicates_or_misplaces_a_rail_item() {
+        for seed in 1..=60u64 {
+            let mut random = seed;
+            let mut pick = |bound: usize| {
+                random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695);
+                (random >> 33) as usize % bound
+            };
+            let mut make_id = seq_id();
+            let mut state = AppState::initial_with_id(&mut make_id);
+            let mut model = vec![(state.active_workspace_id.clone(), Vec::<RailEntry>::new())];
+
+            for step in 0..300 {
+                let ws = pick(model.len());
+                let ws_id = model[ws].0.clone();
+                let target = pick(model.len());
+                let target_id = model[target].0.clone();
+                let length = model[ws].1.len();
+                let chosen = (length > 0).then(|| pick(length));
+                let entry = chosen.map(|index| model[ws].1[index].clone());
+                match (pick(9), entry) {
+                    (0, _) => {
+                        let id = state
+                            .create_service("S", "s.test", Some(&ws_id), "", "", true, &mut make_id)
+                            .unwrap();
+                        model[ws].1.push(RailEntry::Service(id));
+                    }
+                    (1, _) if model.len() < 4 => {
+                        let id = state.create_workspace("W", "", "", &mut make_id).unwrap();
+                        model.push((id, Vec::new()));
+                    }
+                    (2, _) if model.len() > 1 && pick(4) == 0 => {
+                        state.delete_workspace(&ws_id).unwrap();
+                        let (_, orphans) = model.remove(ws);
+                        model[0].1.extend(orphans);
+                    }
+                    (3, Some(entry)) => {
+                        let index = model[ws].1.iter().position(|e| e == &entry).unwrap();
+                        match &entry {
+                            RailEntry::Service(id) if pick(3) == 0 => {
+                                state.delete_service(id).unwrap();
+                                model[ws].1.remove(index);
+                            }
+                            RailEntry::Service(id) => {
+                                let sep = make_id();
+                                state.add_separator("", id, || sep.clone());
+                                model[ws].1.insert(index, RailEntry::Separator(sep));
+                            }
+                            RailEntry::Separator(id) => {
+                                state.delete_separator(id);
+                                model[ws].1.remove(index);
+                            }
+                        }
+                    }
+                    (4, Some(entry)) => {
+                        let index = model[ws].1.iter().position(|e| e == &entry).unwrap();
+                        let delta = if pick(2) == 0 { -1 } else { 1 };
+                        state.move_rail_entry(&entry, delta);
+                        if let Some(other) = index.checked_add_signed(delta).filter(|i| *i < length) {
+                            model[ws].1.swap(index, other);
+                        }
+                    }
+                    (5, Some(RailEntry::Service(id))) => {
+                        let update = ServiceUpdate {
+                            name: "S",
+                            raw_url: "s.test",
+                            workspace_id: &target_id,
+                            color: "",
+                            initials: "",
+                            muted: false,
+                        };
+                        state.update_service(&id, update).unwrap();
+                        if target != ws {
+                            let entry = RailEntry::Service(id);
+                            model[ws].1.retain(|e| e != &entry);
+                            model[target].1.push(entry);
+                        }
+                    }
+                    (6, _) => state = sanitize_loaded_state(state).unwrap(),
+                    (7 | 8, Some(entry)) => {
+                        let others: Vec<RailEntry> =
+                            model[target].1.iter().filter(|e| *e != &entry).cloned().collect();
+                        let at = pick(others.len() + 1);
+                        state.place_in_rail(&entry, &target_id, others.get(at));
+                        model[ws].1.retain(|e| e != &entry);
+                        model[target].1.insert(at, entry);
+                    }
+                    _ => {}
+                }
+
+                let mut total = 0;
+                for (id, expected) in &model {
+                    assert_eq!(&state.rail_entries(id), expected, "seed {seed}, step {step}");
+                    total += expected.len();
+                }
+                assert_eq!(state.services.len() + state.separators.len(), total);
+                if let Some(active) = &state.active_service_id {
+                    let owner = state.services.iter().find(|s| &s.id == active);
+                    assert_eq!(owner.unwrap().workspace_id, state.active_workspace_id);
+                }
+            }
+        }
     }
 
     #[test]

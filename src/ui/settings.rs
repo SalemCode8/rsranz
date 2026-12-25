@@ -11,6 +11,8 @@ pub enum SettingChange {
     StartMinimized(bool),
     CloseToTray(bool),
     MinimizeToTray(bool),
+    RailOnRight(bool),
+    CompactTiles(bool),
 }
 
 pub fn open_settings_dialog(
@@ -96,6 +98,8 @@ pub fn open_settings_dialog(
     tray_note.set_max_width_chars(50);
     tray_note.style_context().add_class("header-subtitle");
     general.pack_start(&tray_note, false, false, 0);
+    add_switch("Sidebar on the right", settings.rail_on_right, SettingChange::RailOnRight);
+    add_switch("Compact sidebar", settings.compact_tiles, SettingChange::CompactTiles);
     general.pack_start(&error_label, false, false, 0);
 
     let stack = gtk::Stack::new();

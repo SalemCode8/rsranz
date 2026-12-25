@@ -29,6 +29,11 @@ window {
   padding: 10px 0;
 }
 
+.rail.is-right {
+  border-right: none;
+  border-left: 1px solid #8a99ae;
+}
+
 .ws-trigger {
   background-color: #ffffff;
   background-image: none;
@@ -73,6 +78,51 @@ window {
   background-color: #0066e6;
 }
 
+.rail.is-right .active-bar {
+  border-radius: 3px 0 0 3px;
+}
+
+.rail-divider {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  color: #3b4554;
+  margin: 0 6px;
+  min-height: 0;
+  padding: 5px 4px;
+}
+
+.rail-divider:hover {
+  background-color: rgba(255, 255, 255, 0.45);
+}
+
+.rail-divider-label {
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.rail-divider-line {
+  background-color: #6b7b91;
+  border-radius: 1px;
+  min-height: 2px;
+}
+
+.is-dragging {
+  opacity: 0.4;
+}
+
+.drop-before {
+  border-radius: 0;
+  box-shadow: inset 0 3px 0 0 #0066e6;
+}
+
+.drop-after {
+  border-radius: 0;
+  box-shadow: inset 0 -3px 0 0 #0066e6;
+}
+
 .service-tile {
   background-image: none;
   background-color: #ffffff;
@@ -98,6 +148,20 @@ window {
   opacity: 0.60;
   border-style: dashed;
   border-color: #64748b;
+}
+
+.rail.is-compact .service-tile {
+  border-radius: 8px;
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.rail.is-compact .service-slot {
+  padding: 1px 0;
+}
+
+.rail.is-compact .active-bar {
+  min-height: 18px;
 }
 
 .tile-monogram {
@@ -182,6 +246,16 @@ window {
   min-height: 28px;
   padding: 0;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.rail.is-compact .rail-action-btn {
+  border-radius: 8px;
+  min-width: 32px;
+  min-height: 32px;
+}
+
+.rail.is-compact .rail-search-btn {
+  min-width: 32px;
 }
 
 .rail-search-btn:hover {
@@ -386,6 +460,11 @@ paned > separator:hover {
   background-color: #0066e6;
 }
 
+/* Menus follow the light or dark GTK theme, not the text color of "window" above */
+menu {
+  color: @theme_fg_color;
+}
+
 /* Popovers */
 popover {
   background-color: #f8fafc;
@@ -420,6 +499,12 @@ popover {
 
 .popover-row.is-active {
   background-color: #cce0ff;
+  color: #0052bd;
+}
+
+.popover-row.is-drop-target {
+  background-color: #cce0ff;
+  border-color: #0066e6;
   color: #0052bd;
 }
 
@@ -644,6 +729,11 @@ window.theme-dark,
   border-right: 1px solid #2b3445;
 }
 
+.theme-dark .rail.is-right {
+  border-right: none;
+  border-left: 1px solid #2b3445;
+}
+
 .theme-dark .ws-trigger {
   background-color: #232b3a;
   border: 1px solid #384459;
@@ -666,6 +756,26 @@ window.theme-dark,
 
 .theme-dark .active-bar.is-active {
   background-color: #3b82f6;
+}
+
+.theme-dark .rail-divider {
+  color: #94a3b8;
+}
+
+.theme-dark .rail-divider:hover {
+  background-color: #232b3a;
+}
+
+.theme-dark .rail-divider-line {
+  background-color: #4f5e78;
+}
+
+.theme-dark .drop-before {
+  box-shadow: inset 0 3px 0 0 #60a5fa;
+}
+
+.theme-dark .drop-after {
+  box-shadow: inset 0 -3px 0 0 #60a5fa;
 }
 
 .theme-dark .service-tile {
@@ -849,6 +959,13 @@ popover.theme-dark .popover-row:hover {
 .theme-dark .popover-row.is-active,
 popover.theme-dark .popover-row.is-active {
   background-color: #1e3a5f;
+  color: #93c5fd;
+}
+
+.theme-dark .popover-row.is-drop-target,
+popover.theme-dark .popover-row.is-drop-target {
+  background-color: #1e3a5f;
+  border-color: #60a5fa;
   color: #93c5fd;
 }
 

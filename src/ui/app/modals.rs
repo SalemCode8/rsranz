@@ -1,29 +1,46 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::glib;
 use gtk::prelude::*;
+use gtk::{gdk, glib};
 
 use super::AppController;
 use crate::domain::state::{new_id, ServiceUpdate};
-use crate::domain::types::{AppSettings, ServiceItem, Workspace};
+use crate::domain::types::{AppSettings, RailEntry, RailSeparator, ServiceItem, Workspace};
 use crate::platform::autostart;
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
-    open_confirm_dialog, open_service_dialog, open_workspace_dialog, ServiceDialogAction,
-    WorkspaceDialogAction,
+    open_confirm_dialog, open_divider_dialog, open_service_dialog, open_workspace_dialog,
+    ServiceDialogAction, WorkspaceDialogAction,
 };
 use crate::ui::settings::{open_settings_dialog, SettingChange};
 
+/// Opens at the pointer after a right click, and below the item otherwise.
+fn popup_menu(menu: &gtk::Menu, anchor: &gtk::Widget) {
+    menu.show_all();
+    let event = gtk::current_event();
+    if event.is_some_and(|event| event.event_type() == gdk::EventType::ButtonPress) {
+        menu.popup_at_pointer(None);
+    } else {
+        let (below, top) = (gdk::Gravity::SouthWest, gdk::Gravity::NorthWest);
+        menu.popup_at_widget(anchor, below, top, None);
+    }
+}
+
 impl AppController {
-    pub(super) fn show_service_context_menu(ctrl: &Rc<RefCell<Self>>, service: &ServiceItem) {
+    pub(super) fn show_service_context_menu(
+        ctrl: &Rc<RefCell<Self>>,
+        service: &ServiceItem,
+        anchor: &gtk::Widget,
+    ) {
         let menu = gtk::Menu::new();
-        let (is_popped, is_hibernated, is_muted) = {
+        let (is_popped, is_hibernated, is_muted, other_workspaces) = {
             let c = ctrl.borrow();
             (
                 c.state.is_popped_out(&service.id),
                 c.state.is_hibernated(&service.id),
                 service.muted,
+                c.state.other_workspaces(&service.workspace_id),
             )
         };
 
@@ -98,7 +115,7 @@ impl AppController {
                 "Move up",
                 Box::new(move || {
                     let mut c = ctrl.borrow_mut();
-                    c.state.move_service_relative(&svc_id, -1);
+                    c.state.move_rail_entry(&RailEntry::Service(svc_id.clone()), -1);
                     c.save_and_render();
                 }),
             );
@@ -110,8 +127,44 @@ impl AppController {
                 "Move down",
                 Box::new(move || {
                     let mut c = ctrl.borrow_mut();
-                    c.state.move_service_relative(&svc_id, 1);
+                    c.state.move_rail_entry(&RailEntry::Service(svc_id.clone()), 1);
                     c.save_and_render();
+                }),
+            );
+        }
+        {
+            let submenu = gtk::Menu::new();
+            for workspace in &other_workspaces {
+                let item = gtk::MenuItem::with_label(&workspace.name);
+                let ctrl = Rc::clone(ctrl);
+                let entry = RailEntry::Service(service.id.clone());
+                let workspace_id = workspace.id.clone();
+                item.connect_activate(move |_| {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.place_in_rail(&entry, &workspace_id, None);
+                    c.save_and_render();
+                });
+                submenu.append(&item);
+            }
+            let item = gtk::MenuItem::with_label("Move to workspace");
+            item.set_submenu(Some(&submenu));
+            item.set_sensitive(!other_workspaces.is_empty());
+            menu.append(&item);
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let svc_id = service.id.clone();
+            add_item(
+                "Add divider above…",
+                Box::new(move || {
+                    let window = ctrl.borrow().window.clone();
+                    let ctrl = Rc::clone(&ctrl);
+                    let svc_id = svc_id.clone();
+                    open_divider_dialog(&window, None, move |label| {
+                        let mut c = ctrl.borrow_mut();
+                        c.state.add_separator(label, &svc_id, new_id);
+                        c.save_and_render();
+                    });
                 }),
             );
         }
@@ -133,8 +186,62 @@ impl AppController {
             );
         }
 
-        menu.show_all();
-        menu.popup_at_pointer(None);
+        popup_menu(&menu, anchor);
+    }
+
+    pub(super) fn show_divider_context_menu(
+        ctrl: &Rc<RefCell<Self>>,
+        separator: &RailSeparator,
+        anchor: &gtk::Widget,
+    ) {
+        let menu = gtk::Menu::new();
+        let add_item = |label: &str, handler: Box<dyn Fn()>| {
+            let item = gtk::MenuItem::with_label(label);
+            item.connect_activate(move |_| handler());
+            menu.append(&item);
+        };
+        {
+            let ctrl = Rc::clone(ctrl);
+            let separator = separator.clone();
+            add_item(
+                "Rename…",
+                Box::new(move || {
+                    let window = ctrl.borrow().window.clone();
+                    let ctrl = Rc::clone(&ctrl);
+                    let id = separator.id.clone();
+                    open_divider_dialog(&window, Some(&separator.label), move |label| {
+                        let mut c = ctrl.borrow_mut();
+                        c.state.rename_separator(&id, label);
+                        c.save_and_render();
+                    });
+                }),
+            );
+        }
+        for (label, delta) in [("Move up", -1), ("Move down", 1)] {
+            let ctrl = Rc::clone(ctrl);
+            let entry = RailEntry::Separator(separator.id.clone());
+            add_item(
+                label,
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.move_rail_entry(&entry, delta);
+                    c.save_and_render();
+                }),
+            );
+        }
+        {
+            let ctrl = Rc::clone(ctrl);
+            let id = separator.id.clone();
+            add_item(
+                "Delete divider",
+                Box::new(move || {
+                    let mut c = ctrl.borrow_mut();
+                    c.state.delete_separator(&id);
+                    c.save_and_render();
+                }),
+            );
+        }
+        popup_menu(&menu, anchor);
     }
 
     pub(super) fn open_add_service_modal(
@@ -288,6 +395,14 @@ impl AppController {
                 }
                 SettingChange::MinimizeToTray(value) => {
                     ctrl.borrow_mut().save_setting(value, |s| &mut s.minimize_to_tray)
+                }
+                SettingChange::RailOnRight(value) => {
+                    let mut c = ctrl.borrow_mut();
+                    c.save_setting(value, |s| &mut s.rail_on_right).map(|()| c.relayout())
+                }
+                SettingChange::CompactTiles(value) => {
+                    let mut c = ctrl.borrow_mut();
+                    c.save_setting(value, |s| &mut s.compact_tiles).map(|()| c.relayout())
                 }
             },
         );
