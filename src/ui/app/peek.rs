@@ -172,7 +172,11 @@ impl AppController {
         // then, the page that opened this one takes its next key for that and drops it.
         let weak = Rc::downgrade(ctrl);
         glib::timeout_add_local_once(KEY_PRESS_ENDS, move || {
-            if let Some(ctrl) = weak.upgrade() {
+            let Some(ctrl) = weak.upgrade() else {
+                return;
+            };
+            let focus = ctrl.borrow().window.focused_widget();
+            if !focus.is_some_and(|focus| ctrl.borrow().is_beside_peek(&focus)) {
                 Self::focus_peek(&ctrl);
             }
         });
@@ -403,6 +407,13 @@ impl AppController {
         target.is_some()
     }
 
+    /// Whether the user is in a menu or a bar over the preview.
+    fn is_beside_peek(&self, focus: &gtk::Widget) -> bool {
+        focus.ancestor(gtk::Popover::static_type()).is_some()
+            || self.is_in_find_bar(focus)
+            || self.is_in_downloads(focus)
+    }
+
     /// Esc closes the preview on screen, unless it is meant for a menu or a bar over it.
     pub(super) fn close_peek_with_key(ctrl: &Rc<RefCell<Self>>, event: &gdk::EventKey) -> bool {
         if event.keyval() != gdk::keys::constants::Escape {
@@ -411,11 +422,7 @@ impl AppController {
         let id = {
             let c = ctrl.borrow();
             let focus = c.window.focused_widget();
-            let is_elsewhere = focus.as_ref().is_some_and(|focus| {
-                focus.ancestor(gtk::Popover::static_type()).is_some()
-                    || c.is_in_find_bar(focus)
-                    || c.is_in_downloads(focus)
-            });
+            let is_elsewhere = focus.as_ref().is_some_and(|focus| c.is_beside_peek(focus));
             // It first answers a question of the page.
             let is_answer = |peek: &&Peek| {
                 c.activity(&peek.id).asking

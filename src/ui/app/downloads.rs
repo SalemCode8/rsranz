@@ -9,7 +9,7 @@ use gtk::glib;
 use webkit2gtk::{
     Download as WebKitDownload, DownloadError, DownloadExt, PolicyDecisionExt, ResponsePolicyDecision,
     ResponsePolicyDecisionExt, URIRequestExt, URIResponseExt, WebContext, WebContextExt, WebView,
-    WebViewExt,
+    WebViewExt, WebsiteDataManagerExt,
 };
 
 use super::{set_class, show_window, AppController};
@@ -21,7 +21,8 @@ use crate::domain::state::new_id;
 use crate::domain::tabs::TABS_SESSION;
 use crate::platform::downloads::{
     download_folder, is_network_process_running, is_there, open_with_default_program,
-    opening_of, partial_path, place, remove_partial, show_in_folder, writing_process,
+    opening_of, partial_path, place, remove_partial, session_process,
+    show_in_folder, writing_process,
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::downloads::{DownloadAction, DownloadRow, DownloadsDrawer};
@@ -44,11 +45,11 @@ struct Transfer {
     id: String,
     download: WebKitDownload,
     phase: Rc<Cell<Phase>>,
-    /// Not known until the process has created the file.
+    /// The one of the session, until one has created the file.
     process: Rc<Cell<Option<u32>>>,
     speed: Speed,
     /// Keeps the network session of a service that goes to sleep meanwhile.
-    _context: WebContext,
+    context: WebContext,
 }
 
 impl Transfer {
@@ -63,6 +64,14 @@ impl Transfer {
             }
         }
         is_active
+    }
+
+    fn find_process(&self) {
+        if self.process.get().is_none() {
+            let session = self.context.website_data_manager();
+            let folder = session.and_then(|session| session.base_data_directory());
+            self.process.set(folder.and_then(|folder| session_process(folder.as_ref())));
+        }
     }
 
     fn received(&self) -> (u64, Option<u64>) {
@@ -224,7 +233,7 @@ fn follow(
         phase: Rc::clone(&phase),
         process: Rc::clone(&process),
         speed: Speed::default(),
-        _context: context.clone(),
+        context: context.clone(),
     };
     let view = download.web_view();
     later(ctrl, move |c| {
@@ -270,7 +279,9 @@ fn follow(
         download.connect_created_destination(move |download, _| {
             let folder = target.borrow().as_ref().map(|(folder, _)| folder.clone());
             let partial = folder.map(|folder| partial_path(&folder, &id));
-            process.set(partial.and_then(|partial| writing_process(&partial)));
+            if let Some(id) = partial.and_then(|partial| writing_process(&partial)) {
+                process.set(Some(id));
+            }
             if phase.get() == Phase::Cancelled && process.get().is_some() {
                 download.cancel();
             }
@@ -453,6 +464,7 @@ impl AppController {
         if !downloads.drawer.is_open() {
             downloads.unseen.push(entry.id.clone());
         }
+        transfer.find_process();
         downloads.transfers.push(transfer);
         downloads.list.add(entry);
         self.save_and_show_downloads();
@@ -480,6 +492,7 @@ impl AppController {
         let Downloads { list, transfers, .. } = &mut self.downloads;
         let before = transfers.len();
         transfers.retain(|transfer| {
+            transfer.find_process();
             let is_lost = transfer.is_lost();
             if is_lost {
                 transfer.phase.set(Phase::Ended);

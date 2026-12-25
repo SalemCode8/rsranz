@@ -66,16 +66,29 @@ pub fn place(partial: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
 /// The process of WebKit that writes a download. WebKit runs one for each session and does not
 /// tell which, but only that one has the file open.
 pub fn writing_process(partial: &Path) -> Option<u32> {
-    let files: Vec<_> =
-        unfinished_files(partial).iter().filter_map(|file| file.canonicalize().ok()).collect();
-    let entries = fs::read_dir("/proc").ok()?.flatten();
-    let mut ids = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-    ids.find(|id| is_network_process_running(*id) && has_open(*id, &files))
+    only_process_with(&unfinished_files(partial))
 }
 
-fn has_open(id: u32, files: &[PathBuf]) -> bool {
+/// The process of WebKit for a session, known by the files in its folder. There is none while an
+/// old one still ends beside the new one.
+pub fn session_process(folder: &Path) -> Option<u32> {
+    only_process_with(&[folder.to_path_buf()])
+}
+
+fn only_process_with(places: &[PathBuf]) -> Option<u32> {
+    let places: Vec<_> = places.iter().filter_map(|place| place.canonicalize().ok()).collect();
+    let entries = fs::read_dir("/proc").ok()?.flatten();
+    let ids = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    let mut ids = ids.filter(|id| is_network_process_running(*id) && has_open(*id, &places));
+    let id = ids.next()?;
+    ids.next().is_none().then_some(id)
+}
+
+/// Whether the process has one of these files open, or one inside of these folders.
+fn has_open(id: u32, places: &[PathBuf]) -> bool {
     let open = fs::read_dir(format!("/proc/{id}/fd")).into_iter().flatten().flatten();
-    open.filter_map(|file| fs::read_link(file.path()).ok()).any(|path| files.contains(&path))
+    open.filter_map(|file| fs::read_link(file.path()).ok())
+        .any(|path| places.iter().any(|place| path.starts_with(place)))
 }
 
 pub fn is_network_process_running(id: u32) -> bool {
@@ -273,8 +286,14 @@ mod tests {
         let id = std::process::id();
         assert!(has_open(id, &[partial.clone(), second.canonicalize().unwrap()]));
         assert!(!has_open(id, &unfinished_files(&other)) && !has_open(id, &[]));
+        let session = dir.join("session");
+        fs::create_dir_all(session.join("data")).unwrap();
+        fs::create_dir_all(dir.join("session-2")).unwrap();
+        let _cookies = fs::File::create(session.join("data/cookies.sqlite")).unwrap();
+        assert!(has_open(id, std::slice::from_ref(&session)));
+        assert!(!has_open(id, &[dir.join("session-2")]));
         // Only a process of WebKit counts.
-        assert_eq!(writing_process(&partial), None);
+        assert_eq!((writing_process(&partial), session_process(&session)), (None, None));
         let _ = fs::remove_dir_all(dir);
     }
 
