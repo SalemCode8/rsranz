@@ -50,35 +50,26 @@ struct Message {
     replaces: u32,
 }
 
-/// Lets the page of a new view ask for and send notifications.
+/// Lets the page of a new view send notifications. Each one is checked against the settings before
+/// it is shown, because WebKit cannot change the permission of a page that is already open.
 pub(super) fn connect_view(
     ctrl: &Weak<RefCell<AppController>>,
     service: &ServiceItem,
     view: &WebView,
 ) {
     // WebKit refuses a page that asks without a click, so the service starts with permission.
-    if let Some(context) = view.context().filter(|_| service.options.notifications) {
+    if let Some(context) = view.context() {
         let url = service.url.clone();
         context.connect_initialize_notification_permissions(move |context| {
             context.initialize_notification_permissions(&[&SecurityOrigin::for_uri(&url)], &[]);
         });
     }
-    let (weak, id) = (ctrl.clone(), service.id.clone());
-    view.connect_permission_request(move |_, request| {
-        if !request.is::<NotificationPermissionRequest>() {
-            return false;
-        }
-        let allowed = weak.upgrade().is_some_and(|ctrl| {
-            ctrl.try_borrow().is_ok_and(|c| {
-                c.state.services.iter().any(|s| s.id == id && s.options.notifications)
-            })
-        });
-        if allowed {
+    view.connect_permission_request(|_, request| {
+        let is_ours = request.is::<NotificationPermissionRequest>();
+        if is_ours {
             request.allow();
-        } else {
-            request.deny();
         }
-        true
+        is_ours
     });
     let (weak, id) = (ctrl.clone(), service.id.clone());
     view.connect_show_notification(move |_, notification| {
@@ -170,6 +161,23 @@ impl AppController {
         let Some(bus) = bus else {
             return;
         };
+        // A desktop that starts again counts its ids from 1, so the old ones mean nothing to it.
+        let weak = Rc::downgrade(ctrl);
+        bus.signal_subscribe(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(DESKTOP),
+            gio::DBusSignalFlags::NONE,
+            move |_, _, _, _, _, _| {
+                if let Some(ctrl) = weak.upgrade() {
+                    for slot in ctrl.borrow_mut().notifications.values_mut() {
+                        slot.id = 0;
+                    }
+                }
+            },
+        );
         let weak = Rc::downgrade(ctrl);
         bus.signal_subscribe(
             Some(DESKTOP),
@@ -252,19 +260,16 @@ impl AppController {
             let Some(ctrl) = ctrl.upgrade() else {
                 return;
             };
-            let source = message.source.upgrade();
-            match sent {
+            // The strong reference must be gone before the wait, in which the view can go.
+            match (sent, message.source.upgrade()) {
                 // The page closed it meanwhile.
-                Ok(id) if source.is_none() => withdraw(&bus, id),
-                Ok(id) => {
+                (Ok(id), None) => withdraw(&bus, id),
+                (Ok(id), Some(_)) => {
                     let mut c = ctrl.borrow_mut();
                     c.notifications.entry(service_id.clone()).or_default().id = id;
                 }
-                Err(_) => {
-                    if let Some(source) = source {
-                        source.close();
-                    }
-                }
+                (Err(_), Some(source)) => source.close(),
+                (Err(_), None) => {}
             }
             drop(ctrl);
             glib::timeout_future(MIN_INTERVAL).await;
@@ -282,6 +287,7 @@ impl AppController {
             let bus = c.session_bus();
             let service = c.state.services.iter().find(|s| {
                 s.id == service_id
+                    && s.options.enabled
                     && s.options.notifications
                     && !c.state.settings.is_quiet(unix_now())
                     && !c.pool.is_in_focus(service_id)
