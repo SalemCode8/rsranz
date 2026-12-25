@@ -302,6 +302,7 @@ impl Page {
         view.connect_destroy(move |_| {
             page.closed.set(true);
             page.drop_questions();
+            page.queue_sync();
         });
         let page = Rc::clone(self);
         view.connect_key_press_event(move |_, event| {
