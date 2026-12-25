@@ -857,6 +857,8 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
         let in_workspace = services.iter().filter(|s| s.workspace_id == sep.workspace_id).count();
         separators.push(RailSeparator {
             position: sep.position.min(in_workspace),
+            // GTK takes it as a C string.
+            label: sep.label.replace('\0', ""),
             ..sep
         });
     }
@@ -1491,6 +1493,54 @@ mod tests {
         assert_eq!(kept.services[0].options.user_agent, "Agent/1");
         assert_eq!(kept.services[0].options.custom_js, "a\nb");
         assert_eq!(kept.separators, [separator("sep", &ws, 1)]);
+    }
+
+    #[test]
+    fn a_damaged_setting_falls_back_alone_and_keeps_every_service() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let ws = state.active_workspace_id.clone();
+        state.create_service("Mail", "mail.test", None, "", "", true, || "svc".to_string()).unwrap();
+        state.services[0].options.notifications = false;
+        state.settings.close_to_tray = true;
+        state.separators = vec![RailSeparator {
+            id: "sep".to_string(),
+            workspace_id: ws,
+            label: "Work".to_string(),
+            position: 1,
+        }];
+        let saved = serde_json::to_value(&state).unwrap();
+
+        for (path, bad) in [
+            ("/services/0/options/zoom_percent", serde_json::json!(100_000)),
+            ("/services/0/options/zoom_percent", serde_json::json!("110")),
+            ("/services/0/options/enabled", serde_json::json!("yes")),
+            ("/services/0/options/custom_css", serde_json::json!(null)),
+            ("/settings/do_not_disturb_until", serde_json::json!(-1)),
+            ("/settings/compact_tiles", serde_json::json!(1)),
+        ] {
+            let mut damaged = saved.clone();
+            *damaged.pointer_mut(path).unwrap() = bad;
+            let loaded = sanitize_loaded_state(serde_json::from_value(damaged).unwrap());
+            assert_eq!(loaded.as_ref(), Some(&state), "{path}");
+        }
+
+        let mut damaged = saved.clone();
+        damaged["services"][0]["options"] = serde_json::json!(null);
+        damaged["settings"] = serde_json::json!([]);
+        damaged["separators"][0]["label"] = serde_json::json!("a\0b");
+        let lost = serde_json::json!({"id": "lost", "workspace_id": "x", "position": -1});
+        damaged["separators"].as_array_mut().unwrap().push(lost);
+        let loaded = sanitize_loaded_state(serde_json::from_value(damaged).unwrap()).unwrap();
+        assert_eq!(loaded.services.len(), 1);
+        assert_eq!(loaded.services[0].options, ServiceOptions::default());
+        assert_eq!(loaded.settings, AppSettings::default());
+        assert_eq!(loaded.separators.len(), 1);
+        assert_eq!(loaded.separators[0].label, "ab");
+
+        let mut damaged = saved;
+        damaged["separators"] = serde_json::json!({});
+        let loaded = sanitize_loaded_state(serde_json::from_value(damaged).unwrap()).unwrap();
+        assert_eq!((loaded.services.len(), loaded.separators.len()), (1, 0));
     }
 
     #[test]

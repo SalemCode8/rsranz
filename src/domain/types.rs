@@ -1,4 +1,6 @@
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 use url::Url;
 
@@ -46,6 +48,38 @@ pub fn normalize_workspace_icon(raw: &str) -> String {
     }
 }
 
+/// Gives an unreadable field its default. An error would make the whole state file unreadable, and
+/// the app would start without any service.
+fn readable_fields<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Serialize + DeserializeOwned,
+{
+    let mut kept = T::default();
+    if let Value::Object(fields) = Value::deserialize(deserializer)? {
+        for (name, value) in fields {
+            let mut candidate = serde_json::to_value(&kept).map_err(serde::de::Error::custom)?;
+            candidate[name] = value;
+            if let Ok(readable) = serde_json::from_value(candidate) {
+                kept = readable;
+            }
+        }
+    }
+    Ok(kept)
+}
+
+/// Leaves out unreadable items, for the same reason.
+fn readable_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let Value::Array(items) = Value::deserialize(deserializer)? else {
+        return Ok(Vec::new());
+    };
+    Ok(items.into_iter().filter_map(|item| serde_json::from_value(item).ok()).collect())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: String,
@@ -65,7 +99,7 @@ pub struct ServiceItem {
     pub initials: String,
     #[serde(default)]
     pub muted: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_fields")]
     pub options: ServiceOptions,
 }
 
@@ -290,9 +324,9 @@ pub struct AppState {
     pub theme: ThemeMode,
     #[serde(default)]
     pub window: WindowGeometry,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_fields")]
     pub settings: AppSettings,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "readable_items")]
     pub separators: Vec<RailSeparator>,
 }
 

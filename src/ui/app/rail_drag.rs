@@ -107,10 +107,54 @@ impl AppController {
         let button = gdk::ModifierType::BUTTON1_MASK;
         widget.drag_source_set(button, &drag_targets(), gdk::DragAction::MOVE);
 
+        // The button stops being active once the pointer leaves it, which can be before the
+        // pointer has moved far enough to start a drag.
+        let held = Rc::new(Cell::new(false));
+        {
+            let held = Rc::clone(&held);
+            widget.connect_button_press_event(move |_, event| {
+                held.set(event.button() == gdk::BUTTON_PRIMARY);
+                glib::Propagation::Proceed
+            });
+        }
+        let let_go = {
+            let weak = ctrl.clone();
+            let held = Rc::clone(&held);
+            let is_pressed = Rc::clone(&self.rail_pressed);
+            move |widget: &gtk::Button| {
+                let active = widget.state_flags().contains(gtk::StateFlags::ACTIVE);
+                if held.replace(false) && !active {
+                    is_pressed.set(false);
+                    release_rail(&weak, false);
+                }
+            }
+        };
+        {
+            let let_go = let_go.clone();
+            widget.connect_button_release_event(move |widget, _| {
+                let_go(widget);
+                glib::Propagation::Proceed
+            });
+        }
+        {
+            let let_go = let_go.clone();
+            // A dialog that opens meanwhile takes the release event.
+            widget.connect_grab_notify(move |widget, was_grabbed| {
+                if !was_grabbed {
+                    let_go(widget);
+                }
+            });
+        }
+        widget.connect_unmap(let_go);
+
         let weak = ctrl.clone();
         let is_pressed = Rc::clone(&self.rail_pressed);
+        let is_held = Rc::clone(&held);
         widget.connect_state_flags_changed(move |widget, before| {
             let pressed = widget.state_flags().contains(gtk::StateFlags::ACTIVE);
+            if !pressed && is_held.get() {
+                return;
+            }
             if pressed != before.contains(gtk::StateFlags::ACTIVE) {
                 is_pressed.set(pressed);
                 if !pressed {
@@ -120,7 +164,11 @@ impl AppController {
         });
 
         let weak = ctrl.clone();
+        let is_pressed = Rc::clone(&self.rail_pressed);
         widget.connect_drag_begin(move |widget, context| {
+            // The release event goes to the drag, and `rail_drag` protects the rail from here on.
+            held.set(false);
+            is_pressed.set(false);
             use_as_drag_icon(widget, context);
             widget.style_context().add_class("is-dragging");
             // WebKit accepts a drop on a page but never finishes it, and GTK would wait 5 minutes
