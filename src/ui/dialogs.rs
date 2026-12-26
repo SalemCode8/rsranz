@@ -221,6 +221,14 @@ fn time_field(name: &str, max: i32) -> gtk::SpinButton {
     field
 }
 
+/// Or in two hours if the clock goes back meanwhile. It would show the time of now again, and a due
+/// date names no more than that.
+fn in_an_hour(now: &glib::DateTime) -> glib::DateTime {
+    let on_the_wall = |time: &glib::DateTime| (time.ymd(), time.hour(), time.minute());
+    let mut times = [1, 2].into_iter().filter_map(|hours| now.add_hours(hours).ok());
+    times.find(|time| on_the_wall(time) > on_the_wall(now)).unwrap_or_else(|| now.clone())
+}
+
 /// The dialog stays open with the reason if `on_action` fails.
 pub fn open_todo_dialog(
     parent: &gtk::ApplicationWindow,
@@ -295,7 +303,7 @@ pub fn open_todo_dialog(
         }
     };
     let tomorrow = now.add_days(1).unwrap_or_else(|_| now.clone());
-    let in_an_hour = now.add_hours(1).unwrap_or_else(|_| now.clone());
+    let in_an_hour = in_an_hour(now);
     let due = todo.due.as_deref().and_then(due_time);
     is_due.set_active(due.is_some());
     match due {
@@ -1264,4 +1272,28 @@ pub fn open_workspace_dialog(
     dialog.show_all();
     dialog.present();
     name_entry.grab_focus();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_hour_from_now_is_later_on_the_wall_clock_too() {
+        let berlin = glib::TimeZone::from_identifier(Some("Europe/Berlin")).unwrap();
+        for ((month, day, hour, minute), wall, later) in [
+            ((12, 26, 22, 30), "23:30", "2026-12-27 00:30"),
+            ((3, 29, 0, 30), "01:30", "2026-03-29 03:30"),
+            ((10, 24, 23, 59), "01:59", "2026-10-25 02:59"),
+            // Here the clock goes back within the hour.
+            ((10, 25, 0, 0), "02:00", "2026-10-25 03:00"),
+            ((10, 25, 0, 59), "02:59", "2026-10-25 03:59"),
+            ((10, 25, 1, 0), "02:00", "2026-10-25 03:00"),
+        ] {
+            let now = glib::DateTime::from_utc(2026, month, day, hour, minute, 30.0).unwrap();
+            let now = now.to_timezone(&berlin).unwrap();
+            assert_eq!(now.format("%R").unwrap(), wall);
+            assert_eq!(in_an_hour(&now).format("%F %R").unwrap(), later);
+        }
+    }
 }
