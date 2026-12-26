@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::glib;
@@ -125,8 +125,28 @@ impl AppController {
                 paned.pack2(&s_view, true, false);
 
                 let ratio = self.state.split.ratio;
-                let width = self.stage_box.allocated_width().max(800);
-                paned.set_position((width as f64 * ratio) as i32);
+                let position = move |width: i32| (f64::from(width) * ratio) as i32;
+                paned.set_position(position(self.stage_box.allocated_width()));
+                // At a start the stage has no size yet.
+                let handler = Rc::new(Cell::new(None));
+                let id = paned.connect_size_allocate({
+                    let handler = Rc::clone(&handler);
+                    move |paned, place| {
+                        if place.width() <= 1 {
+                            return;
+                        }
+                        if let Some(id) = handler.take() {
+                            paned.disconnect(id);
+                        }
+                        let position = position(place.width());
+                        if paned.position() != position {
+                            paned.set_position(position);
+                            // GTK ignores a request for a new layout that is made during one.
+                            paned.size_allocate(place);
+                        }
+                    }
+                });
+                handler.set(Some(id));
 
                 let ctrl = Rc::clone(&ctrl);
                 paned.connect_button_release_event(move |p, _ev| {
