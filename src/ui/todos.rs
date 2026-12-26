@@ -195,6 +195,8 @@ impl Row {
         self.is_done.set(todo.done);
         self.check.set_active(todo.done);
         set_name(&self.check, &todo.title);
+        let due = todo.due.as_ref().map(|due| format!(", due {due}")).unwrap_or_default();
+        set_name(&self.button, &format!("{}{due}", todo.title));
         self.title.set_text(&todo.title);
         let context = self.widget.style_context();
         if todo.done {
