@@ -372,6 +372,8 @@ impl TodosPage {
         let list_label = gtk::Label::new(None);
         list_label.set_xalign(0.0);
         list_label.set_ellipsize(pango::EllipsizeMode::End);
+        // A long name does not widen the panel.
+        list_label.set_max_width_chars(1);
         line.pack_start(&list_label, true, true, 0);
         line.pack_end(&build_icon(Icon::ChevronDown, 12), false, false, 0);
         list_btn.add(&line);

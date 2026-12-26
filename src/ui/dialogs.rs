@@ -252,6 +252,8 @@ pub fn open_todo_dialog(
     let list = gtk::ComboBoxText::new();
     for cell in list.cells() {
         cell.set_property("ellipsize", gtk::pango::EllipsizeMode::End);
+        // A long name does not widen the dialog.
+        cell.set_property("max-width-chars", 1);
     }
     for TodoList { id, name, .. } in lists {
         list.append(Some(&id.to_string()), name);
