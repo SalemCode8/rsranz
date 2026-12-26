@@ -302,11 +302,22 @@ impl AppController {
 
     /// Opens a tab with an address, or an empty one to type an address into.
     pub(super) fn open_tab(ctrl: &Rc<RefCell<Self>>, url: &str, from_service: Option<&str>) {
+        if Self::show_new_tab(ctrl, url, from_service) {
+            Self::focus_tab(ctrl);
+        }
+    }
+
+    /// Does not move the keyboard. Tells whether there is a new tab.
+    pub(super) fn show_new_tab(
+        ctrl: &Rc<RefCell<Self>>,
+        url: &str,
+        from_service: Option<&str>,
+    ) -> bool {
         let window = {
             let mut c = ctrl.borrow_mut();
             let before = c.state.active_tab_id.clone();
             let Ok(id) = c.state.open_tab(url, from_service, new_id) else {
-                return;
+                return false;
             };
             c.tab_origins.opened(&id, before);
             c.save_and_render();
@@ -315,7 +326,7 @@ impl AppController {
         if !window.is_active() {
             show_window(&window);
         }
-        Self::focus_tab(ctrl);
+        true
     }
 
     pub(super) fn activate_tab(ctrl: &Rc<RefCell<Self>>, tab_id: &str) {
@@ -352,7 +363,7 @@ impl AppController {
             was_active
         };
         // The user may be typing somewhere else by now.
-        if was_active {
+        if was_active && ctrl.borrow().window.focused_widget().is_none() {
             Self::focus_stage(ctrl);
         }
     }

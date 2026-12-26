@@ -94,9 +94,15 @@ impl AppController {
                         return;
                     };
                     // A window that closed while the question was open can show no preview.
-                    let has_source = ctrl.borrow().origin_of(&source).is_some();
+                    let (has_source, has_left) = {
+                        let c = ctrl.borrow();
+                        let has_left = c.window.is_active() && c.has_left(&source);
+                        (c.origin_of(&source).is_some(), has_left)
+                    };
                     if target == LinkTarget::Peek && has_source {
                         Self::open_peek(&ctrl, &source, service_id.as_deref(), &url);
+                    } else if has_left {
+                        Self::show_new_tab(&ctrl, &url, service_id.as_deref());
                     } else {
                         Self::open_tab(&ctrl, &url, service_id.as_deref());
                     }
@@ -271,21 +277,37 @@ impl AppController {
             c.save_and_render();
             c.window.clone()
         };
-        if !window.is_active() {
+        let was_active = window.is_active();
+        if !was_active {
             show_window(&window);
         }
         // WebKit sends a key press again after the page has seen it. If the keyboard has moved on by
         // then, the page that opened this one takes its next key for that and drops it.
-        let weak = Rc::downgrade(ctrl);
+        let (weak, id) = (Rc::downgrade(ctrl), id.to_string());
         glib::timeout_add_local_once(KEY_PRESS_ENDS, move || {
             let Some(ctrl) = weak.upgrade() else {
                 return;
             };
-            let focus = ctrl.borrow().window.focused_widget();
-            if !focus.is_some_and(|focus| ctrl.borrow().is_beside_peek(&focus)) {
+            let is_elsewhere = {
+                let c = ctrl.borrow();
+                let peek = c.peeks.iter().find(|peek| peek.id == id);
+                let has_left = peek.is_none_or(|peek| c.has_left(&peek.opener));
+                let focus = c.window.focused_widget();
+                was_active && has_left || focus.is_some_and(|focus| c.is_beside_peek(&focus))
+            };
+            if !is_elsewhere {
                 Self::focus_peek(&ctrl);
             }
         });
+    }
+
+    /// Whether the user went on to something else after a click in this page. A script can wait for
+    /// a second before it opens a window or a tab for the click.
+    fn has_left(&self, page: &ViewId) -> bool {
+        let page = self.view(page);
+        self.window.focused_widget().is_some_and(|focus| {
+            page.is_none_or(|page| focus != *page && !focus.is_ancestor(page))
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
