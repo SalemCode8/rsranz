@@ -604,13 +604,6 @@ impl TodosPage {
         self.go_on_writing();
     }
 
-    /// For a todo that could not be added, unless the user is writing another one here.
-    pub fn keep(&self, title: &str) {
-        if self.entry.text().is_empty() {
-            self.entry.set_text(title);
-        }
-    }
-
     pub fn go_on_writing(&self) {
         self.entry.grab_focus_without_selecting();
     }

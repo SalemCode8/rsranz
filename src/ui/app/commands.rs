@@ -360,7 +360,10 @@ impl AppController {
             MagicBarAction::ShowTodo(id) => AppController::show_todo(ctrl, id),
             MagicBarAction::AddTodo { title, linked } => {
                 let link = page.filter(|_| linked).map(|page| &page.source);
-                AppController::add_todo(ctrl, &title, link);
+                if !AppController::add_todo(ctrl, &title, link) {
+                    // For another try. The entry of the panel may hold a different text.
+                    AppController::show_magic_bar(ctrl, &format!("+{title}"), page.cloned());
+                }
             }
             MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+", page.cloned()),
             MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),

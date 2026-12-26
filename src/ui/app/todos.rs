@@ -255,21 +255,22 @@ impl AppController {
         items.unwrap_or_default()
     }
 
-    /// Adds a todo to the list that the panel showed last, and shows it there.
-    pub(super) fn add_todo(ctrl: &Rc<RefCell<Self>>, title: &str, link: Option<&Source>) {
+    /// Adds a todo to the list that the panel showed last, and shows it there. Returns whether that
+    /// worked. The panel tells why it did not.
+    pub(super) fn add_todo(ctrl: &Rc<RefCell<Self>>, title: &str, link: Option<&Source>) -> bool {
         let page = Rc::clone(&ctrl.borrow().todos);
         let added = ctrl.borrow_mut().with_database(|database| {
             let list = page.choose_list(&database.lists()?);
             database.add_todo(list, title, link)
         });
-        match added {
-            Ok(id) => Self::show_todo(ctrl, id),
+        match &added {
+            Ok(id) => Self::show_todo(ctrl, *id),
             Err(reason) => {
                 Self::open_panel(ctrl, PanelPage::Todos);
-                page.keep(title);
-                page.say(Some(&reason));
+                page.say(Some(reason));
             }
         }
+        added.is_ok()
     }
 
     /// Goes to the page of a todo, by the rules for a link in the service that the page is from.
