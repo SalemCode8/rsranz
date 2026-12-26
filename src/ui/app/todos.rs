@@ -12,6 +12,8 @@ use crate::domain::todos::{clean_title, due_text, step};
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
 use crate::ui::todos::TodoAction;
 
+const COPY_CHECK_SECONDS: u32 = 60 * 60;
+
 /// The time of the clock on the wall, in the form of a due date.
 fn wall_clock(time: &glib::DateTime) -> String {
     due_text(time.ymd(), time.hour(), time.minute())
@@ -49,15 +51,23 @@ impl AppController {
             None => {
                 let path = self.store.database_path();
                 let (database, recovered) = Database::open(&path).map_err(|err| err.to_string())?;
-                match recovered {
-                    Some(recovered) => self.todos.say(Some(&recovery_text(&recovered))),
-                    // Never right after a recovery, which would replace a copy by a poorer one.
-                    None => drop(gio::spawn_blocking(move || {
-                        if let Err(err) = Database::copy_if_old(&path) {
+                if let Some(recovered) = &recovered {
+                    self.todos.say(Some(&recovery_text(recovered)));
+                }
+                let copy = move || {
+                    let path = path.clone();
+                    drop(gio::spawn_blocking(move || {
+                        if let Err(err) = Database::copy_if_old(&path, recovered.as_ref()) {
                             let _ = writeln!(std::io::stderr(), "Could not copy the todos: {err}");
                         }
-                    })),
-                }
+                    }));
+                };
+                copy();
+                // The app can run for weeks.
+                glib::timeout_add_seconds_local(COPY_CHECK_SECONDS, move || {
+                    copy();
+                    glib::ControlFlow::Continue
+                });
                 database
             }
         };

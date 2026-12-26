@@ -74,7 +74,7 @@ impl From<rusqlite::Error> for DatabaseError {
 }
 
 /// What took the place of a damaged file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recovered {
     /// The daily copy, from this time.
     FromCopy(SystemTime),
@@ -172,11 +172,12 @@ impl Database {
     }
 
     /// Makes a copy for the day on which the file is damaged. It has its own connection, so it can
-    /// run in another thread.
-    pub fn copy_if_old(path: &Path) -> Result<(), DatabaseError> {
+    /// run in another thread. After a recovery the last copy stays: it may be better than the file.
+    pub fn copy_if_old(path: &Path, recovered: Option<&Recovered>) -> Result<(), DatabaseError> {
         let copy = with_suffix(path, ".bak");
         let made = fs::metadata(&copy).and_then(|metadata| metadata.modified());
-        if made.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < COPY_AGE)) {
+        let is_young = made.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < COPY_AGE));
+        if is_young || recovered.is_some() {
             return Ok(());
         }
         let new = unique_temp_path(path);
@@ -190,6 +191,10 @@ impl Database {
 }
 
 fn write_copy(path: &Path, new: &Path) -> Result<(), DatabaseError> {
+    // For SQLite an emptied file is a healthy one.
+    if fs::metadata(path)?.len() == 0 {
+        return Err(DatabaseError::Damaged);
+    }
     let target = new.to_str().ok_or_else(|| io::Error::from(ErrorKind::InvalidFilename))?;
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let connection = Connection::open_with_flags(path, flags)?;
@@ -303,7 +308,7 @@ mod tests {
 
         /// Copies the file as the app does it once a day.
         fn copy(&self, age: Duration) -> SystemTime {
-            Database::copy_if_old(&self.path()).unwrap();
+            Database::copy_if_old(&self.path(), None).unwrap();
             let time = SystemTime::now() - age;
             let copy = fs::File::open(with_suffix(&self.path(), ".bak")).unwrap();
             copy.set_modified(time).unwrap();
@@ -685,11 +690,11 @@ mod tests {
         assert_eq!(in_copy(), 3);
 
         add(&database, 3..5);
-        Database::copy_if_old(&scratch.path()).unwrap();
+        Database::copy_if_old(&scratch.path(), None).unwrap();
         assert_eq!(in_copy(), 3);
         let day_ago = SystemTime::now() - COPY_AGE;
         fs::File::open(&copy).unwrap().set_modified(day_ago).unwrap();
-        Database::copy_if_old(&scratch.path()).unwrap();
+        Database::copy_if_old(&scratch.path(), None).unwrap();
         assert_eq!(in_copy(), 5);
         let names = ["switchboard.db", "switchboard.db-shm", "switchboard.db-wal", "switchboard.db.bak"];
         assert_eq!(scratch.names(), names);
@@ -700,15 +705,54 @@ mod tests {
     }
 
     #[test]
+    fn no_copy_is_made_right_after_a_recovery() {
+        let scratch = Scratch::with_todos(100);
+        scratch.copy(COPY_AGE);
+        let copy = with_suffix(&scratch.path(), ".bak");
+        for file in [scratch.path(), copy.clone()] {
+            let mut raw = fs::read(&file).unwrap();
+            damage("middle page", &mut raw);
+            fs::write(&file, raw).unwrap();
+        }
+        let day_ago = SystemTime::now() - COPY_AGE;
+        fs::File::open(&copy).unwrap().set_modified(day_ago).unwrap();
+        let before = fs::read(&copy).unwrap();
+
+        let (database, recovered) = Database::open(&scratch.path()).unwrap();
+        assert_eq!(recovered, Some(Recovered::Empty));
+        Database::copy_if_old(&scratch.path(), recovered.as_ref()).unwrap();
+        assert!(fs::read(&copy).unwrap() == before);
+        drop(database);
+
+        let (_database, recovered) = Database::open(&scratch.path()).unwrap();
+        Database::copy_if_old(&scratch.path(), recovered.as_ref()).unwrap();
+        assert!(fs::read(&copy).unwrap() != before);
+    }
+
+    #[test]
     fn a_copy_that_fails_leaves_the_last_one() {
         let scratch = Scratch::with_todos(100);
         scratch.copy(COPY_AGE);
         fs::write(scratch.path(), "damaged").unwrap();
         let before = scratch.files();
-        assert!(Database::copy_if_old(&scratch.path()).is_err());
+        assert!(Database::copy_if_old(&scratch.path(), None).is_err());
         assert!(scratch.files() == before);
         fs::remove_file(scratch.path()).unwrap();
-        assert!(Database::copy_if_old(&scratch.path()).is_err());
+        assert!(Database::copy_if_old(&scratch.path(), None).is_err());
         assert_eq!(scratch.names(), ["switchboard.db.bak"]);
+    }
+
+    #[test]
+    fn a_file_that_is_damaged_while_it_is_open_does_not_replace_its_copy() {
+        for kind in DAMAGES.into_iter().chain(["emptied"]) {
+            let scratch = Scratch::with_todos(100);
+            scratch.copy(COPY_AGE);
+            let mut raw = fs::read(scratch.path()).unwrap();
+            damage(kind, &mut raw);
+            fs::write(scratch.path(), raw).unwrap();
+            let before = scratch.files();
+            assert!(Database::copy_if_old(&scratch.path(), None).is_err(), "{kind}");
+            assert!(scratch.files() == before, "{kind}");
+        }
     }
 }
