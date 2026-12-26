@@ -467,6 +467,19 @@ impl AppController {
         }
     }
 
+    /// Takes the previews off the page of a service. They all stay if closing them would end a
+    /// sign-in or a call.
+    pub(super) fn close_previews_over(&mut self, service_id: &str) {
+        let owner = ViewId::Service(service_id.to_string());
+        let is_needed = |peek: &Peek| {
+            peek.owner == owner
+                && (peek.is_script_window || self.activity(&peek.id).is_capturing())
+        };
+        if !self.peeks.iter().any(is_needed) {
+            self.remove_peeks_over(service_id);
+        }
+    }
+
     fn remove_peek(&mut self, id: &str) {
         self.pool.unload_page(id);
         if let Some(index) = self.peeks.iter().position(|peek| peek.id == id) {

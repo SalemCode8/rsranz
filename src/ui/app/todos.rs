@@ -289,7 +289,7 @@ impl AppController {
         };
         if let Some(id) = service_id.as_deref().filter(|_| is_shown_by_service) {
             // They would hide the page.
-            ctrl.borrow_mut().remove_peeks_over(id);
+            ctrl.borrow_mut().close_previews_over(id);
             Self::show_service(ctrl, id)?;
             Self::focus_stage(ctrl);
             return Ok(());
