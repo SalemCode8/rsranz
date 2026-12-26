@@ -50,7 +50,7 @@ impl AppController {
 
     /// Gives the keyboard to the page of the panel. Only the user opens it, never a web page.
     pub(super) fn open_panel(ctrl: &Rc<RefCell<Self>>, page: PanelPage) {
-        ctrl.borrow_mut().close_downloads();
+        Self::close_downloads(ctrl);
         let (window, panel) = {
             let c = ctrl.borrow();
             (c.window.clone(), Rc::clone(&c.panel))
@@ -83,19 +83,24 @@ impl AppController {
         let had_keyboard = focus.is_none_or(|focus| ctrl.borrow().is_in_panel(&focus));
         panel.root.hide();
         if had_keyboard {
-            let before = panel.focus_before.upgrade();
-            // The page may be in its own window by now.
-            let is_shown = |widget: &gtk::Widget| {
-                widget.is_mapped()
-                    && widget.toplevel().as_ref() == Some(window.upcast_ref())
-                    && !ctrl.borrow().is_under_peek(widget)
-            };
-            match before.filter(is_shown) {
-                Some(widget) => give_keyboard(&widget),
-                None => Self::focus_stage(ctrl),
-            }
+            Self::give_keyboard_back(ctrl, panel.focus_before.upgrade());
         }
         Self::panel_changed(ctrl);
+    }
+
+    /// To what had it before something opened beside the stage, or to the page on screen.
+    pub(super) fn give_keyboard_back(ctrl: &Rc<RefCell<Self>>, before: Option<gtk::Widget>) {
+        let window = ctrl.borrow().window.clone();
+        // The page may be in its own window by now.
+        let is_shown = |widget: &gtk::Widget| {
+            widget.is_mapped()
+                && widget.toplevel().as_ref() == Some(window.upcast_ref())
+                && !ctrl.borrow().is_under_peek(widget)
+        };
+        match before.filter(is_shown) {
+            Some(widget) => give_keyboard(&widget),
+            None => Self::focus_stage(ctrl),
+        }
     }
 
     pub(super) fn toggle_panel(ctrl: &Rc<RefCell<Self>>) {

@@ -44,7 +44,7 @@ pub struct DownloadsDrawer {
     empty: gtk::Box,
     list: gtk::Box,
     clear_btn: gtk::Button,
-    close_btn: gtk::Button,
+    pub close_btn: gtk::Button,
     rows: Vec<ShownRow>,
     on_action: OnAction,
 }
@@ -139,14 +139,6 @@ impl DownloadsDrawer {
 
     pub fn is_open(&self) -> bool {
         self.root.is_visible()
-    }
-
-    pub fn set_open(&self, open: bool) {
-        self.say(None);
-        self.root.set_visible(open);
-        if open {
-            self.close_btn.grab_focus();
-        }
     }
 
     /// Shows why something did not work, until the next action.

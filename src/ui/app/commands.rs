@@ -347,7 +347,7 @@ impl AppController {
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
             MagicBarAction::OpenDownloads => {
                 AppController::close_panel(ctrl);
-                ctrl.borrow_mut().open_downloads();
+                AppController::open_downloads(ctrl);
             }
             MagicBarAction::OpenPanel(page) => AppController::open_panel(ctrl, page),
             MagicBarAction::ToggleRail => {
@@ -438,7 +438,7 @@ impl AppController {
             }
             ShellCommand::ToggleDownloads => {
                 AppController::close_panel(ctrl);
-                ctrl.borrow_mut().toggle_downloads();
+                AppController::toggle_downloads(ctrl);
             }
             ShellCommand::TogglePanel => AppController::toggle_panel(ctrl),
             ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),

@@ -29,7 +29,6 @@ use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::downloads::{DownloadAction, DownloadRow, DownloadsDrawer};
 use crate::ui::icons::{build_icon, Icon};
 use crate::ui::preview::open_preview;
-use crate::ui::webviews::give_keyboard;
 
 const TICK: Duration = Duration::from_millis(500);
 const QUIT_TITLE: &str = "Quit and stop downloads?";
@@ -119,6 +118,7 @@ impl Downloads {
         let button = gtk::Button::new();
         button.style_context().add_class("pill-btn");
         button.style_context().add_class("is-icon");
+        button.set_focus_on_click(false);
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         inner.set_halign(gtk::Align::Center);
         inner.pack_start(&build_icon(Icon::Download, 14), false, false, 0);
@@ -353,31 +353,42 @@ impl AppController {
         });
     }
 
-    pub(super) fn toggle_downloads(&mut self) {
-        let open = !self.downloads.drawer.is_open();
-        if open {
-            self.downloads.focus_before.set(self.window.focused_widget().as_ref());
-            self.downloads.unseen.clear();
-        }
-        self.downloads.drawer.set_open(open);
-        if !open {
-            let before = self.downloads.focus_before.upgrade();
-            if let Some(before) = before.filter(|widget| widget.is_mapped()) {
-                give_keyboard(&before);
+    pub(super) fn toggle_downloads(ctrl: &Rc<RefCell<Self>>) {
+        let (window, drawer, close_btn) = {
+            let c = ctrl.borrow();
+            c.downloads.drawer.say(None);
+            let drawer = &c.downloads.drawer;
+            (c.window.clone(), drawer.root.clone(), drawer.close_btn.clone())
+        };
+        let focus = window.focused_widget();
+        if drawer.is_visible() {
+            let had_keyboard = focus.is_none_or(|focus| focus.is_ancestor(&drawer));
+            drawer.hide();
+            if had_keyboard {
+                let before = ctrl.borrow().downloads.focus_before.upgrade();
+                Self::give_keyboard_back(ctrl, before);
             }
+        } else {
+            {
+                let mut c = ctrl.borrow_mut();
+                c.downloads.focus_before.set(focus.as_ref());
+                c.downloads.unseen.clear();
+            }
+            drawer.show();
+            close_btn.grab_focus();
         }
-        self.show_downloads();
+        ctrl.borrow_mut().show_downloads();
     }
 
-    pub(super) fn open_downloads(&mut self) {
-        if !self.downloads.drawer.is_open() {
-            self.toggle_downloads();
+    pub(super) fn open_downloads(ctrl: &Rc<RefCell<Self>>) {
+        if !ctrl.borrow().downloads.drawer.is_open() {
+            Self::toggle_downloads(ctrl);
         }
     }
 
-    pub(super) fn close_downloads(&mut self) {
-        if self.downloads.drawer.is_open() {
-            self.toggle_downloads();
+    pub(super) fn close_downloads(ctrl: &Rc<RefCell<Self>>) {
+        if ctrl.borrow().downloads.drawer.is_open() {
+            Self::toggle_downloads(ctrl);
         }
     }
 
@@ -588,7 +599,7 @@ impl AppController {
     pub(super) fn run_download_action(ctrl: &Rc<RefCell<Self>>, action: DownloadAction) {
         ctrl.borrow().downloads.drawer.say(None);
         match action {
-            DownloadAction::Close => ctrl.borrow_mut().toggle_downloads(),
+            DownloadAction::Close => Self::toggle_downloads(ctrl),
             DownloadAction::Clear => {
                 let mut c = ctrl.borrow_mut();
                 c.downloads.list.clear();
