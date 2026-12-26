@@ -2,6 +2,7 @@ pub mod app;
 pub mod diagnostics;
 pub mod dialogs;
 pub mod downloads;
+pub mod drag;
 pub mod favicon;
 pub mod icons;
 pub mod magic_bar;

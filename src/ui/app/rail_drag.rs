@@ -1,82 +1,21 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{cairo, gdk, glib};
+use gtk::{gdk, glib};
 
 use super::rail::workspace_row;
 use super::{set_class, AppController};
 use crate::domain::types::{RailEntry, ThemeMode};
+use crate::ui::drag::{
+    accept_drags, drop_index, end_after_drop, mark_drop, offer_drags, scroll_during_drag,
+    use_as_drag_icon,
+};
 
-const DROP_TIMEOUT: Duration = Duration::from_millis(300);
-const SCROLL_ZONE: f64 = 28.0;
-const SCROLL_STEP: f64 = 6.0;
-const SCROLL_INTERVAL: Duration = Duration::from_millis(20);
-
-fn drag_targets() -> [gtk::TargetEntry; 1] {
-    let name = "application/x-switchboard-rail-item";
-    [gtk::TargetEntry::new(name, gtk::TargetFlags::SAME_APP, 0)]
-}
-
-fn accept_drags(widget: &impl IsA<gtk::Widget>) {
-    widget.drag_dest_set(gtk::DestDefaults::empty(), &drag_targets(), gdk::DragAction::MOVE);
-}
+const RAIL_ITEM: &str = "application/x-switchboard-rail-item";
 
 fn is_dragging(ctrl: &Weak<RefCell<AppController>>) -> bool {
     ctrl.upgrade().is_some_and(|ctrl| ctrl.borrow().rail_drag.is_some())
-}
-
-/// How many items of the rail are above a drop at `y`.
-fn drop_index(list: &gtk::Box, y: i32) -> usize {
-    let top = list.allocation().y();
-    let middle = |item: &gtk::Widget| {
-        let area = item.allocation();
-        area.y() - top + area.height() / 2
-    };
-    list.children().iter().take_while(|item| middle(item) <= y).count()
-}
-
-fn mark_drop(list: &gtk::Box, y: Option<i32>) {
-    let index = y.map(|y| drop_index(list, y));
-    let items = list.children();
-    for (i, item) in items.iter().enumerate() {
-        set_class(item, "drop-before", index == Some(i));
-        set_class(item, "drop-after", i + 1 == items.len() && index == Some(items.len()));
-    }
-}
-
-/// Scrolls while a drag is held near the top or the bottom of the list. `pointer` is its height
-/// in the visible part, or `None` once it has left.
-fn scroll_during_drag(list: gtk::Box, adjustment: gtk::Adjustment, pointer: Rc<Cell<Option<f64>>>) {
-    glib::timeout_add_local(SCROLL_INTERVAL, move || {
-        let Some(y) = pointer.get() else {
-            return glib::ControlFlow::Break;
-        };
-        let before = adjustment.value();
-        if y < SCROLL_ZONE {
-            adjustment.set_value(before - SCROLL_STEP);
-        } else if y > adjustment.page_size() - SCROLL_ZONE {
-            adjustment.set_value(before + SCROLL_STEP);
-        }
-        if adjustment.value() != before {
-            mark_drop(&list, Some((y + adjustment.value()) as i32));
-        }
-        glib::ControlFlow::Continue
-    });
-}
-
-fn use_as_drag_icon(widget: &gtk::Button, context: &gdk::DragContext) {
-    let area = widget.allocation();
-    let surface = widget.window().and_then(|window| {
-        window.create_similar_surface(cairo::Content::ColorAlpha, area.width(), area.height())
-    });
-    if let Some(surface) = surface {
-        if let Ok(cr) = cairo::Context::new(&surface) {
-            widget.draw(&cr);
-            context.drag_set_icon_surface(&surface);
-        }
-    }
 }
 
 /// Lets the rail be rebuilt again, and does it if it was postponed.
@@ -104,8 +43,7 @@ impl AppController {
         let Some(ctrl) = self.self_ref.as_ref().map(Rc::downgrade) else {
             return;
         };
-        let button = gdk::ModifierType::BUTTON1_MASK;
-        widget.drag_source_set(button, &drag_targets(), gdk::DragAction::MOVE);
+        offer_drags(widget, RAIL_ITEM);
 
         // The button stops being active once the pointer leaves it, which can be before the
         // pointer has moved far enough to start a drag.
@@ -171,12 +109,7 @@ impl AppController {
             is_pressed.set(false);
             use_as_drag_icon(widget, context);
             widget.style_context().add_class("is-dragging");
-            // WebKit accepts a drop on a page but never finishes it, and GTK would wait 5 minutes
-            // for that. This does nothing if the drag has ended by then.
-            context.connect_drop_performed(|context, _| {
-                let context = context.clone();
-                glib::timeout_add_local_once(DROP_TIMEOUT, move || context.drag_cancel());
-            });
+            end_after_drop(context);
             if let Some(ctrl) = weak.upgrade() {
                 ctrl.borrow_mut().rail_drag = Some(entry.clone());
             }
@@ -192,7 +125,7 @@ impl AppController {
             (c.services_box.clone(), c.workspace_btn_box.clone())
         };
 
-        accept_drags(&list);
+        accept_drags(&list, RAIL_ITEM);
         let pointer = Rc::new(Cell::new(None));
         {
             let weak = Rc::downgrade(ctrl);
@@ -224,7 +157,7 @@ impl AppController {
         });
 
         // The button stands for the open workspace, so a drag over it lists the others.
-        accept_drags(&workspace_box);
+        accept_drags(&workspace_box, RAIL_ITEM);
         let weak = Rc::downgrade(ctrl);
         let opened = glib::WeakRef::<gtk::Popover>::new();
         workspace_box.connect_drag_motion(move |workspace_box, context, _, _, time| {
@@ -274,7 +207,7 @@ impl AppController {
 
         for (count, workspace) in &workspaces {
             let row = workspace_row(workspace, *count);
-            accept_drags(&row);
+            accept_drags(&row, RAIL_ITEM);
             let weak = ctrl.clone();
             row.connect_drag_motion(move |row, context, _, _, time| {
                 if !is_dragging(&weak) {

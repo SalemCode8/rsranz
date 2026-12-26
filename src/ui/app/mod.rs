@@ -138,7 +138,7 @@ fn maximize_once_mapped(window: &gtk::ApplicationWindow) {
     handler.set(Some(id));
 }
 
-fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+pub(super) fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     let context = widget.style_context();
     if on {
         context.add_class(class);
