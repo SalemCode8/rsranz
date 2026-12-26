@@ -57,7 +57,9 @@ impl AppController {
             Some(database) => database,
             None => {
                 let path = self.store.database_path();
-                let (database, recovered) = Database::open(&path).map_err(|err| err.to_string())?;
+                let opened = Database::open(&path);
+                self.has_newer_todos = matches!(opened, Err(DatabaseError::Newer));
+                let (database, recovered) = opened.map_err(|err| err.to_string())?;
                 if let Some(recovered) = &recovered {
                     self.todos.say(Some(&recovery_text(recovered)));
                     // The reminders open the file, too, and the next start knows nothing of this.
@@ -170,6 +172,10 @@ impl AppController {
 
     /// Shows what the clock changed. Returns the way to the desktop if there is a reminder for it.
     fn check_due_todos(ctrl: &Rc<RefCell<Self>>) -> Result<Option<gio::DBusConnection>, String> {
+        // Each try would write to the disk. Opening the panel tries again.
+        if ctrl.borrow().has_newer_todos {
+            return Ok(None);
+        }
         let now = wall_clock_now();
         let (overdue, is_new) = {
             let mut c = ctrl.borrow_mut();

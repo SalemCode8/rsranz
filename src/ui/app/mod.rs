@@ -114,6 +114,8 @@ pub struct AppController {
     overdue: Option<(String, i64)>,
     /// Opened when it is needed first.
     database: Option<Database>,
+    /// Only a newer version of the app can open the file.
+    has_newer_todos: bool,
 }
 
 fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
@@ -470,6 +472,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         todos,
         overdue: None,
         database: None,
+        has_newer_todos: false,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
