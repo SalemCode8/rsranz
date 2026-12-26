@@ -56,7 +56,7 @@ impl AppController {
             (c.window.clone(), Rc::clone(&c.panel))
         };
         let focus = window.focused_widget();
-        if !focus.as_ref().is_some_and(|focus| focus.is_ancestor(&panel.root)) {
+        if !focus.as_ref().is_some_and(|focus| ctrl.borrow().is_in_panel(focus)) {
             panel.focus_before.set(focus.as_ref());
         }
         if !window.is_active() {
@@ -80,12 +80,16 @@ impl AppController {
             return;
         }
         let focus = window.focused_widget();
-        let had_keyboard = focus.is_none_or(|focus| focus.is_ancestor(&panel.root));
+        let had_keyboard = focus.is_none_or(|focus| ctrl.borrow().is_in_panel(&focus));
         panel.root.hide();
         if had_keyboard {
             let before = panel.focus_before.upgrade();
-            let is_shown =
-                |widget: &gtk::Widget| widget.is_mapped() && !ctrl.borrow().is_under_peek(widget);
+            // The page may be in its own window by now.
+            let is_shown = |widget: &gtk::Widget| {
+                widget.is_mapped()
+                    && widget.toplevel().as_ref() == Some(window.upcast_ref())
+                    && !ctrl.borrow().is_under_peek(widget)
+            };
             match before.filter(is_shown) {
                 Some(widget) => give_keyboard(&widget),
                 None => Self::focus_stage(ctrl),
@@ -127,7 +131,10 @@ impl AppController {
         }
     }
 
+    /// Also in a menu of the panel, which is a child of the window.
     pub(super) fn is_in_panel(&self, widget: &gtk::Widget) -> bool {
-        widget.is_ancestor(&self.panel.root)
+        let popover = widget.ancestor(gtk::Popover::static_type());
+        let button = popover.and_downcast::<gtk::Popover>().and_then(|popover| popover.relative_to());
+        button.as_ref().unwrap_or(widget).is_ancestor(&self.panel.root)
     }
 }
