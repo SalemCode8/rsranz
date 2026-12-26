@@ -219,6 +219,20 @@ impl WebViewPool {
         self.all_views().find(|view| view.has_focus())
     }
 
+    /// The page that had the keyboard focus last, in any window.
+    pub fn last_focused_view(&self) -> Option<&WebView> {
+        let last = self.last_focused.upgrade()?;
+        self.all_views().find(|view| **view == last)
+    }
+
+    pub fn id_of(&self, view: &WebView) -> Option<ViewId> {
+        let service = self.views.iter().find(|(_, other)| *other == view);
+        let page = || self.pages.iter().find(|(_, page)| page.view == *view);
+        service
+            .map(|(id, _)| ViewId::Service(id.clone()))
+            .or_else(|| page().map(|(id, _)| ViewId::Page(id.clone())))
+    }
+
     fn all_views(&self) -> impl Iterator<Item = &WebView> {
         self.views.values().chain(self.pages.values().map(|page| &page.view))
     }

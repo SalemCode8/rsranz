@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quiet::QuietChoice;
+use super::todos::{clean_title, Todo};
 use super::types::{
     hostname_of, normalize_service_url, AppState, BadgeCounts, PanelPage, ServiceRuntime, ThemeMode,
 };
@@ -11,6 +12,7 @@ pub enum MagicBarMode {
     Actions,
     Services,
     Workspaces,
+    Todos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,7 @@ pub enum MagicBarGroup {
     Services,
     Workspaces,
     Actions,
+    Todos,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +57,13 @@ pub enum MagicBarAction {
     OpenPanel(PanelPage),
     ToggleRail,
     NewTab,
+    ShowTodo(i64),
+    AddTodo {
+        title: String,
+        linked: bool,
+    },
+    /// Opens the bar for the text of a new todo.
+    WriteTodo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +88,17 @@ pub struct MagicBarResult {
     pub items: Vec<MagicBarItem>,
 }
 
-const MAX_ITEMS: usize = 25;
+/// What the user has saved, and the page to link it to.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    pub items: Vec<MagicBarItem>,
+    /// Name of the page in use, "Slack" or a host.
+    pub page: Option<String>,
+}
+
+const MAX_ITEMS: usize = 30;
+/// The most that letters get which are not a part of a word. What the user saved needs more.
+const MAX_FUZZY_SCORE: u32 = 25;
 
 pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     let trimmed = raw.trim_start();
@@ -90,6 +110,9 @@ pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     }
     if let Some(rest) = trimmed.strip_prefix('#') {
         return (MagicBarMode::Workspaces, rest.trim().to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix('+') {
+        return (MagicBarMode::Todos, rest.trim().to_string());
     }
     (MagicBarMode::All, raw.trim().to_string())
 }
@@ -131,9 +154,17 @@ fn score_single(query_lower: &str, target_raw: &str) -> u32 {
         }
     }
     if qi == q_chars.len() {
-        return 25u32.saturating_sub(gaps.min(17) as u32).max(8);
+        return MAX_FUZZY_SCORE.saturating_sub(gaps.min(17) as u32).max(8);
     }
     0
+}
+
+/// How well an item matches, before what the app knows about its use.
+fn score_item(query: &str, item: &MagicBarItem) -> u32 {
+    let mut extras = Vec::with_capacity(item.keywords.len() + 1);
+    extras.push(item.subtitle.clone());
+    extras.extend(item.keywords.iter().cloned());
+    score_match(query, &item.title, &extras)
 }
 
 pub fn score_match(query: &str, primary: &str, extras: &[String]) -> u32 {
@@ -221,10 +252,50 @@ fn build_quick_add_item(state: &AppState, query: &str) -> Option<MagicBarItem> {
     })
 }
 
+pub fn todo_item(todo: &Todo, list: &str) -> MagicBarItem {
+    MagicBarItem {
+        id: format!("todo:{}", todo.id),
+        group: MagicBarGroup::Todos,
+        title: todo.title.clone(),
+        subtitle: list.to_string(),
+        keywords: Vec::new(),
+        badge: None,
+        dot_color: None,
+        monogram: None,
+        shortcut: None,
+        status_tag: None,
+        action: MagicBarAction::ShowTodo(todo.id),
+    }
+}
+
+/// What `+` and a text offer.
+fn build_add_todo_items(library: &Library, text: &str) -> Vec<MagicBarItem> {
+    let Some(text) = clean_title(text) else {
+        return Vec::new();
+    };
+    let item = |title: String, linked: bool| MagicBarItem {
+        id: format!("act:add-todo:{linked}"),
+        group: MagicBarGroup::Todos,
+        title,
+        subtitle: text.clone(),
+        keywords: Vec::new(),
+        badge: None,
+        dot_color: None,
+        monogram: None,
+        shortcut: None,
+        status_tag: None,
+        action: MagicBarAction::AddTodo { title: text.clone(), linked },
+    };
+    let page = library.page.as_ref();
+    let linked = page.map(|page| item(format!("Add todo with a link to {page}"), true));
+    std::iter::once(item("Add todo".to_string(), false)).chain(linked).collect()
+}
+
 pub fn build_magic_bar_items(
     state: &AppState,
     runtime: &HashMap<String, ServiceRuntime>,
     recent_ids: &[String],
+    library: &Library,
     raw_query: &str,
 ) -> MagicBarResult {
     let (mode, query) = parse_magic_bar_query(raw_query);
@@ -448,6 +519,19 @@ pub fn build_magic_bar_items(
             shortcut: (state.settings.panel_page == PanelPage::Todos).then(|| "F9".to_string()),
             status_tag: None,
             action: MagicBarAction::OpenPanel(PanelPage::Todos),
+        },
+        MagicBarItem {
+            id: "act:write-todo".to_string(),
+            group: MagicBarGroup::Actions,
+            title: "Add a todo".to_string(),
+            subtitle: "Write it here after a +".to_string(),
+            keywords: vec!["new task".to_string(), "create".to_string(), "reminder".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: None,
+            status_tag: None,
+            action: MagicBarAction::WriteTodo,
         },
         MagicBarItem {
             id: "act:settings".to_string(),
@@ -816,6 +900,7 @@ pub fn build_magic_bar_items(
     let allow_services = matches!(mode, MagicBarMode::All | MagicBarMode::Services);
     let allow_workspaces = matches!(mode, MagicBarMode::All | MagicBarMode::Workspaces);
     let allow_actions = matches!(mode, MagicBarMode::All | MagicBarMode::Actions);
+    let allow_library = matches!(mode, MagicBarMode::All | MagicBarMode::Todos);
 
     if query.is_empty() {
         let mut by_id: HashMap<&str, &MagicBarItem> = HashMap::new();
@@ -823,6 +908,7 @@ pub fn build_magic_bar_items(
             .iter()
             .chain(workspace_items.iter())
             .chain(action_items.iter())
+            .chain(library.items.iter())
         {
             by_id.insert(item.id.as_str(), item);
         }
@@ -843,6 +929,7 @@ pub fn build_magic_bar_items(
                 MagicBarGroup::Services => allow_services,
                 MagicBarGroup::Workspaces => allow_workspaces,
                 MagicBarGroup::Actions => allow_actions,
+                MagicBarGroup::Todos => mode == MagicBarMode::All,
             };
             if allowed {
                 out.push(item.clone());
@@ -911,10 +998,7 @@ pub fn build_magic_bar_items(
         .chain(action_items.into_iter().filter(|_| allow_actions));
 
     for item in candidates {
-        let mut extras = Vec::with_capacity(item.keywords.len() + 1);
-        extras.push(item.subtitle.clone());
-        extras.extend(item.keywords.iter().cloned());
-        let base = score_match(&query, &item.title, &extras);
+        let base = score_item(&query, &item);
         if base == 0 {
             continue;
         }
@@ -936,16 +1020,27 @@ pub fn build_magic_bar_items(
         }
         scored.push((base + boost, item));
     }
+    for item in library.items.iter().filter(|_| allow_library) {
+        let base = score_item(&query, item);
+        if base > MAX_FUZZY_SCORE {
+            let boost = if recent_set.contains(item.id.as_str()) { 5 } else { 0 };
+            // A service that matches as well comes first.
+            scored.push((base * 7 / 10 + boost, item.clone()));
+        }
+    }
 
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
     let mut items: Vec<MagicBarItem> = scored.into_iter().map(|(_, item)| item).collect();
+    items.truncate(MAX_ITEMS);
 
     if allow_actions {
         if let Some(quick_add) = build_quick_add_item(state, &query) {
             items.push(quick_add);
         }
     }
-    items.truncate(MAX_ITEMS);
+    if mode == MagicBarMode::Todos {
+        items.splice(0..0, build_add_todo_items(library, &query));
+    }
     MagicBarResult { mode, query, items }
 }
 
@@ -962,6 +1057,39 @@ mod tests {
         }
     }
 
+    fn build(
+        state: &AppState,
+        runtime: &HashMap<String, ServiceRuntime>,
+        recent_ids: &[String],
+        raw_query: &str,
+    ) -> MagicBarResult {
+        build_magic_bar_items(state, runtime, recent_ids, &Library::default(), raw_query)
+    }
+
+    /// A list "Home" with these todos, whose ids count from 1, and a page.
+    fn library(titles: &[&str], page: Option<&str>) -> Library {
+        let item = |(id, title): (i64, &&str)| {
+            let title = title.to_string();
+            todo_item(&Todo { id, list_id: 1, title, due: None, done: false, source: None }, "Home")
+        };
+        Library { items: (1..).zip(titles).map(item).collect(), page: page.map(str::to_string) }
+    }
+
+    fn actions(
+        state: &AppState,
+        library: &Library,
+        recent: &[&str],
+        query: &str,
+    ) -> Vec<MagicBarAction> {
+        let recent: Vec<String> = recent.iter().map(|id| id.to_string()).collect();
+        let result = build_magic_bar_items(state, &HashMap::new(), &recent, library, query);
+        result.items.into_iter().map(|item| item.action).collect()
+    }
+
+    fn is_todo(action: &MagicBarAction) -> bool {
+        matches!(action, MagicBarAction::ShowTodo(_))
+    }
+
     #[test]
     fn parse_magic_bar_query_recognizes_prefixes() {
         assert_eq!(
@@ -976,6 +1104,118 @@ mod tests {
             parse_magic_bar_query("#ops"),
             (MagicBarMode::Workspaces, "ops".to_string())
         );
+        assert_eq!(
+            parse_magic_bar_query(" + buy milk "),
+            (MagicBarMode::Todos, "buy milk".to_string())
+        );
+    }
+
+    #[test]
+    fn a_plus_adds_the_text_and_offers_the_link_second() {
+        let state = AppState::initial_with_id(seq_id());
+        let add = |linked| MagicBarAction::AddTodo { title: "Buy milk".to_string(), linked };
+        let todos = ["Call Ann", "Buy milk and bread"];
+        let found = actions(&state, &library(&todos, Some("Slack")), &[], "+Buy milk");
+        assert_eq!(found, [add(false), add(true), MagicBarAction::ShowTodo(2)]);
+        let found = actions(&state, &library(&[], None), &[], " + Buy  milk\t\0");
+        assert_eq!(found, [add(false)]);
+        let found = actions(&state, &library(&todos, None), &["todo:2"], "+Buy milk");
+        assert_eq!(found, [add(false), MagicBarAction::ShowTodo(2)]);
+
+        let library = library(&["Call Ann"], Some("Slack"));
+        let result = build_magic_bar_items(&state, &HashMap::new(), &[], &library, "+Buy milk");
+        assert_eq!(result.mode, MagicBarMode::Todos);
+        let shown = |at: usize| (&result.items[at].title[..], &result.items[at].subtitle[..]);
+        assert_eq!(shown(0), ("Add todo", "Buy milk"));
+        assert_eq!(shown(1), ("Add todo with a link to Slack", "Buy milk"));
+    }
+
+    #[test]
+    fn a_plus_alone_offers_nothing_that_enter_could_run() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = library(&["Call Ann"], Some("Slack"));
+        for query in ["+", " +  ", "+\0", "+\u{7}"] {
+            assert_eq!(actions(&state, &library, &["todo:1"], query), [], "{query:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_plus_no_text_becomes_a_todo() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        state.create_service("Slack", "app.slack.com", None, "", "", true, &mut make_id).unwrap();
+        let library = library(&["Call Ann"], Some("Slack"));
+        for query in ["slaxk", "Buy milk", "add buy milk", ">buy", "@+buy", "claude.ai"] {
+            let found = actions(&state, &library, &[], query);
+            let is_added = |action: &MagicBarAction| matches!(action, MagicBarAction::AddTodo { .. });
+            assert!(!found.iter().any(is_added), "{query}: {found:?}");
+        }
+        assert_eq!(actions(&state, &library, &[], "slaxk"), []);
+        for query in ["add a todo", ">todo", "new task", ">"] {
+            let found = actions(&state, &library, &[], query);
+            assert!(found.contains(&MagicBarAction::WriteTodo), "{query}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn todos_are_found_by_a_part_of_a_word_and_by_their_list() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = library(&["Call Ann about the invoice", "Order a chair"], None);
+        for (query, ids) in [
+            ("call", &[1][..]),
+            ("voice", &[1]),
+            ("ANN ABOUT", &[1]),
+            ("chai", &[2]),
+            ("home", &[1, 2]),
+            // Only the letters are there, in this order.
+            ("clnn", &[]),
+            ("orch", &[]),
+            ("milk", &[]),
+        ] {
+            let found = actions(&state, &library, &[], query);
+            let found: Vec<_> = found.into_iter().filter(is_todo).collect();
+            let expected: Vec<_> = ids.iter().map(|id| MagicBarAction::ShowTodo(*id)).collect();
+            assert_eq!(found, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn todos_stay_out_of_the_other_lists() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = library(&["Call Ann", "Settings"], Some("Slack"));
+        for query in ["", ">", "@", "#", ">call", "@call", "#call", ">settings"] {
+            let found = actions(&state, &library, &[], query);
+            assert!(!found.iter().any(is_todo), "{query}");
+        }
+        // Only the one that was used is offered without a query.
+        let found = actions(&state, &library, &["todo:1", "todo:7"], "");
+        assert_eq!(found[0], MagicBarAction::ShowTodo(1));
+        assert_eq!(found.iter().filter(|action| is_todo(action)).count(), 1);
+        for query in [">", "@", "#"] {
+            assert!(!actions(&state, &library, &["todo:1"], query).iter().any(is_todo), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_service_comes_before_a_todo_that_matches_as_well() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let slack = state
+            .create_service("Slack", "app.slack.com", None, "", "", true, &mut make_id)
+            .unwrap();
+        // The service of another workspace gets no bonus.
+        let home = state.active_workspace_id.clone();
+        let other = state.create_workspace("Other", "", "", &mut make_id).unwrap();
+        for workspace in [home, other] {
+            state.activate_workspace(&workspace).unwrap();
+            let library = library(&["Slack", "Slack Bob"], None);
+            for query in ["sla", "slack", "lac"] {
+                let found = actions(&state, &library, &["todo:1", "todo:2"], query);
+                let service = MagicBarAction::ActivateService(slack.clone());
+                assert_eq!(found[0], service, "{query}");
+                assert_eq!(found.iter().filter(|action| is_todo(action)).count(), 2, "{query}");
+            }
+        }
     }
 
     #[test]
@@ -1016,7 +1256,7 @@ mod tests {
                 },
             },
         );
-        let res = build_magic_bar_items(&state, &runtime, &[format!("svc:{slack}")], "");
+        let res = build(&state, &runtime, &[format!("svc:{slack}")], "");
         assert_eq!(res.items[0].id, format!("svc:{slack}"));
         assert_eq!(res.items[0].badge.as_deref(), Some("5"));
         let gmail_pos = res
@@ -1043,13 +1283,13 @@ mod tests {
 
         state.popout_service(&docs).unwrap();
         state.activate_service(&mail).unwrap();
-        let res = build_magic_bar_items(&state, &HashMap::new(), &[], ">");
+        let res = build(&state, &HashMap::new(), &[], ">");
         assert!(res.items.iter().any(|i| i.id == format!("act:split-with:{chat}")));
         assert!(!res.items.iter().any(|i| i.id == format!("act:split-with:{docs}")));
         assert!(res.items.iter().any(|i| i.id == "act:hibernate-inactive"));
 
         state.enable_split(&mail, &chat, None).unwrap();
-        let split_res = build_magic_bar_items(&state, &HashMap::new(), &[], ">");
+        let split_res = build(&state, &HashMap::new(), &[], ">");
         assert!(split_res.items.iter().any(|i| i.id == "act:swap-split"));
         assert!(split_res.items.iter().any(|i| i.id == "act:disable-split"));
         assert!(!split_res.items.iter().any(|i| i.id == "act:hibernate-inactive"));
@@ -1072,11 +1312,11 @@ mod tests {
         };
         let runtime = HashMap::from([(chat.clone(), unread)]);
         let ids = |state: &AppState, query: &str| -> Vec<String> {
-            let items = build_magic_bar_items(state, &runtime, &[], query).items;
+            let items = build(state, &runtime, &[], query).items;
             items.into_iter().map(|i| i.id).collect()
         };
 
-        let services = build_magic_bar_items(&state, &runtime, &[], "@chat").items;
+        let services = build(&state, &runtime, &[], "@chat").items;
         assert_eq!(services[0].status_tag.as_deref(), Some("Disabled"));
         assert_eq!(services[0].badge, None);
         let actions = ids(&state, ">");
@@ -1089,7 +1329,7 @@ mod tests {
             assert!(!actions.contains(&format!("act:{hidden}")), "{hidden}");
         }
         assert!(!actions.contains(&format!("act:split-with:{mail}")));
-        let toggle = build_magic_bar_items(&state, &runtime, &[], ">enable").items;
+        let toggle = build(&state, &runtime, &[], ">enable").items;
         assert_eq!(toggle[0].title, "Enable Chat");
         assert_eq!(toggle[0].action, MagicBarAction::ToggleEnabled(chat));
     }
@@ -1102,7 +1342,7 @@ mod tests {
             .create_service("Mail", "mail.example.com", None, "", "", true, &mut make_id)
             .unwrap();
         let found = |state: &AppState| {
-            let items = build_magic_bar_items(state, &HashMap::new(), &[], ">mini window").items;
+            let items = build(state, &HashMap::new(), &[], ">mini window").items;
             items.into_iter().find(|i| i.action == MagicBarAction::ToggleMiniWindow(mail.clone()))
         };
         assert_eq!(found(&state).unwrap().title, "Open Mail in a mini window");
@@ -1111,7 +1351,7 @@ mod tests {
         state.open_mini_window(&mail).unwrap();
         assert!(found(&state).is_none());
         let bring_back = MagicBarAction::BringBackService(mail.clone());
-        let items = build_magic_bar_items(&state, &HashMap::new(), &[], ">bring back").items;
+        let items = build(&state, &HashMap::new(), &[], ">bring back").items;
         assert_eq!(items[0].action, bring_back);
         state.set_service_enabled(&mail, false).unwrap();
         assert!(found(&state).is_none());
@@ -1125,14 +1365,13 @@ mod tests {
             .create_service("Linear", "https://linear.app", None, "", "", true, &mut make_id)
             .unwrap();
 
-        let added = build_magic_bar_items(&state, &HashMap::new(), &[], "claude.ai");
+        let added = build(&state, &HashMap::new(), &[], "claude.ai");
         assert!(added.items.iter().any(|i| i.id == "act:quick-add-url"));
 
-        let dup = build_magic_bar_items(&state, &HashMap::new(), &[], "linear.app");
+        let dup = build(&state, &HashMap::new(), &[], "linear.app");
         assert!(!dup.items.iter().any(|i| i.id == "act:quick-add-url"));
 
-        let unsafe_js =
-            build_magic_bar_items(&state, &HashMap::new(), &[], "javascript:alert(1)");
+        let unsafe_js = build(&state, &HashMap::new(), &[], "javascript:alert(1)");
         assert!(!unsafe_js.items.iter().any(|i| i.id == "act:quick-add-url"));
     }
 
@@ -1140,7 +1379,7 @@ mod tests {
     fn sidebar_action_names_what_it_will_do() {
         let mut state = AppState::initial_with_id(seq_id());
         let found = |state: &AppState| {
-            build_magic_bar_items(state, &HashMap::new(), &[], "> sidebar").items[0].clone()
+            build(state, &HashMap::new(), &[], "> sidebar").items[0].clone()
         };
         let item = found(&state);
         assert_eq!(item.title, "Hide sidebar");
@@ -1154,7 +1393,7 @@ mod tests {
     fn downloads_are_found_by_name_and_among_all_actions() {
         let state = AppState::initial_with_id(seq_id());
         for query in [">", "downloads", ">files"] {
-            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            let res = build(&state, &HashMap::new(), &[], query);
             let found = res.items.iter().any(|i| i.action == MagicBarAction::OpenDownloads);
             assert!(found, "{query}");
         }
@@ -1164,7 +1403,7 @@ mod tests {
     fn todos_are_found_by_name_and_with_the_key_of_the_panel() {
         let state = AppState::initial_with_id(seq_id());
         for query in ["todos", ">todos", "tasks", "side panel"] {
-            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            let res = build(&state, &HashMap::new(), &[], query);
             let todos = MagicBarAction::OpenPanel(PanelPage::Todos);
             let found = res.items.iter().find(|item| item.action == todos).expect(query);
             assert_eq!(found.title, "Todos");
@@ -1181,7 +1420,7 @@ mod tests {
         });
         state.activate_service(&mail).unwrap();
         let shown = |state: &AppState| -> Vec<String> {
-            let res = build_magic_bar_items(state, &HashMap::new(), &[], ">");
+            let res = build(state, &HashMap::new(), &[], ">");
             res.items.into_iter().map(|item| item.id).collect()
         };
         for split in [false, true] {
@@ -1190,6 +1429,7 @@ mod tests {
             }
             let shown = shown(&state);
             assert!(shown.contains(&"act:panel:todos".to_string()), "{shown:?}");
+            assert!(shown.contains(&"act:write-todo".to_string()), "{shown:?}");
             // The last action of the list.
             assert!(shown.contains(&"act:edit-workspace".to_string()), "{shown:?}");
         }
@@ -1199,7 +1439,7 @@ mod tests {
     fn do_not_disturb_offers_its_durations_or_the_way_out() {
         let mut state = AppState::initial_with_id(seq_id());
         let offered = |state: &AppState| -> Vec<(String, MagicBarAction)> {
-            build_magic_bar_items(state, &HashMap::new(), &[], ">do not disturb")
+            build(state, &HashMap::new(), &[], ">do not disturb")
                 .items
                 .into_iter()
                 .filter(|item| matches!(item.action, MagicBarAction::SetQuiet(_)))
@@ -1221,7 +1461,7 @@ mod tests {
         let mut make_id = seq_id();
         let state = AppState::initial_with_id(&mut make_id);
         for query in [">", "settings", ">preferences", ">diagnostics"] {
-            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            let res = build(&state, &HashMap::new(), &[], query);
             assert!(
                 res.items.iter().any(|i| i.action == MagicBarAction::OpenSettings),
                 "{query}"

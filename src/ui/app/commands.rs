@@ -6,13 +6,14 @@ use gtk::prelude::*;
 
 use super::permissions::ANSWER_DELAY;
 use super::{show_window, AppController};
-use crate::domain::magic_bar::{MagicBarAction, MagicBarItem};
+use crate::domain::magic_bar::{Library, MagicBarAction, MagicBarItem};
 use crate::domain::state::new_id;
+use crate::domain::todos::Source;
 use crate::domain::types::{ShellCommand, ZoomStep};
 use crate::platform::link_handlers::follow_services;
 use crate::platform::uri::{parse_link, LinkRequest, LINKED_APPS};
 use crate::ui::dialogs::open_question_dialog;
-use crate::ui::magic_bar::open_magic_bar;
+use crate::ui::magic_bar::{open_magic_bar, MagicBarInput};
 use crate::ui::webviews::ViewId;
 
 fn open_dialog() -> Option<gtk::Window> {
@@ -100,7 +101,7 @@ impl AppController {
         Ok(())
     }
 
-    fn show_service(ctrl: &Rc<RefCell<Self>>, id: &str) -> Result<(), String> {
+    pub(super) fn show_service(ctrl: &Rc<RefCell<Self>>, id: &str) -> Result<(), String> {
         let window = ctrl.borrow().window.clone();
         show_window(&window);
         let mut c = ctrl.borrow_mut();
@@ -155,23 +156,29 @@ impl AppController {
 
     pub(super) fn toggle_magic_bar(ctrl: &Rc<RefCell<Self>>) {
         let existing = ctrl.borrow_mut().magic_bar_win.take();
-        if let Some(win) = existing {
-            win.close();
-            return;
+        match existing {
+            Some(win) => win.close(),
+            None => Self::show_magic_bar(ctrl, ""),
         }
-        let (parent, state, runtime, favicons, recent) = {
-            let c = ctrl.borrow();
-            (
-                c.window.clone(),
-                c.state.clone(),
-                c.pool.runtime_snapshot(),
-                c.pool.favicons_snapshot(),
-                c.recent_ids.clone(),
-            )
+    }
+
+    fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str) {
+        let (parent, input, link) = {
+            let mut c = ctrl.borrow_mut();
+            let (link, page) = c.page_to_link().unzip();
+            let input = MagicBarInput {
+                state: c.state.clone(),
+                runtime: c.pool.runtime_snapshot(),
+                favicons: c.pool.favicons_snapshot(),
+                recent_ids: c.recent_ids.clone(),
+                library: Library { items: c.todo_items(), page },
+                query: query.to_string(),
+            };
+            (c.window.clone(), input, link)
         };
         let ctrl_exec = Rc::clone(ctrl);
-        let mb_win = open_magic_bar(&parent, state, runtime, favicons, recent, move |item| {
-            AppController::execute_magic_bar_item(&ctrl_exec, item);
+        let mb_win = open_magic_bar(&parent, input, move |item| {
+            AppController::execute_magic_bar_item(&ctrl_exec, item, link.as_ref());
         });
         let ctrl_close = Rc::clone(ctrl);
         mb_win.connect_destroy(move |_| {
@@ -218,7 +225,12 @@ impl AppController {
         self.render_header();
     }
 
-    fn execute_magic_bar_item(ctrl: &Rc<RefCell<Self>>, item: MagicBarItem) {
+    /// The `link` leads to the page that was in use when the bar opened.
+    fn execute_magic_bar_item(
+        ctrl: &Rc<RefCell<Self>>,
+        item: MagicBarItem,
+        link: Option<&Source>,
+    ) {
         ctrl.borrow_mut().record_recent(item.id);
         match item.action {
             MagicBarAction::ActivateService(svc_id) => {
@@ -341,6 +353,11 @@ impl AppController {
             MagicBarAction::ToggleRail => {
                 AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);
             }
+            MagicBarAction::ShowTodo(id) => AppController::show_todo(ctrl, id),
+            MagicBarAction::AddTodo { title, linked } => {
+                AppController::add_todo(ctrl, &title, link.filter(|_| linked));
+            }
+            MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+"),
             MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();

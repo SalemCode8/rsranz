@@ -303,6 +303,13 @@ impl AppController {
         }
     }
 
+    /// The page that the user was in last, if it is still on screen. A split view shows two.
+    pub(super) fn page_in_use(&self) -> Option<&WebView> {
+        let last = self.pool.last_focused_view();
+        last.filter(|view| view.is_mapped() && !self.is_under_peek(view.upcast_ref()))
+            .or_else(|| self.page_to_search())
+    }
+
     fn page_to_search(&self) -> Option<&WebView> {
         let tab = self.state.active_tab_id.as_deref();
         let service = self.state.active_service_id.as_deref();

@@ -108,13 +108,24 @@ impl AppController {
                     }
                 }
             };
-            let new_address = service_id.and_then(|id| ctrl.borrow_mut().address_to_offer(&id, &url));
-            match new_address {
-                Some((service, address)) => Self::offer_address(&ctrl, service, address, open),
-                None => open(),
-            }
+            Self::open_with_address(&ctrl, service_id.as_deref(), &url, open);
         });
         true
+    }
+
+    /// Runs `open` for a link of this service, but first offers the new address of the service if
+    /// the link leads there.
+    pub(super) fn open_with_address(
+        ctrl: &Rc<RefCell<Self>>,
+        service_id: Option<&str>,
+        url: &str,
+        open: impl FnOnce() + Clone + 'static,
+    ) {
+        let new_address = service_id.and_then(|id| ctrl.borrow_mut().address_to_offer(id, url));
+        match new_address {
+            Some((service, address)) => Self::offer_address(ctrl, service, address, open),
+            None => open(),
+        }
     }
 
     /// The service with its new address, if its saved one leads to the site of this link. Only once
@@ -189,7 +200,7 @@ impl AppController {
     }
 
     /// The service or tab that a view belongs to, and the service whose logins it uses.
-    fn origin_of(&self, view: &ViewId) -> Option<(ViewId, Option<String>)> {
+    pub(super) fn origin_of(&self, view: &ViewId) -> Option<(ViewId, Option<String>)> {
         match view {
             ViewId::Service(id) => Some((view.clone(), Some(id.clone()))),
             ViewId::Page(id) => {
@@ -421,12 +432,15 @@ impl AppController {
         }
     }
 
+    pub(super) fn address_of(&self, view: &ViewId) -> Option<String> {
+        match view {
+            ViewId::Service(id) => self.pool.current_url(id),
+            ViewId::Page(id) => Some(self.pool.page_status(id)?.address().to_string()),
+        }
+    }
+
     pub(super) fn site_of(&self, view: &ViewId) -> Option<String> {
-        let address = match view {
-            ViewId::Service(id) => self.pool.current_url(id)?,
-            ViewId::Page(id) => self.pool.page_status(id)?.address().to_string(),
-        };
-        let site = ShownAddress::new(&address).site().to_string();
+        let site = ShownAddress::new(&self.address_of(view)?).site().to_string();
         Some(site).filter(|site| !site.is_empty())
     }
 

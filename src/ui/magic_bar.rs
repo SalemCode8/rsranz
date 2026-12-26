@@ -8,21 +8,30 @@ use gtk::glib;
 use gtk::prelude::*;
 
 use crate::domain::magic_bar::{
-    build_magic_bar_items, MagicBarAction, MagicBarItem, MagicBarMode,
+    build_magic_bar_items, Library, MagicBarAction, MagicBarItem, MagicBarMode,
 };
 use crate::domain::quiet::QuietChoice;
 use crate::domain::types::{AppState, PanelPage, ServiceRuntime, ThemeMode, Workspace};
 use crate::ui::favicon::{apply_inline_css, build_color_dot, build_favicon_area, sanitize_css_color};
 use crate::ui::icons::{build_icon, build_workspace_badge, Icon};
 
+/// What the bar offers, as it is when the bar opens.
+pub struct MagicBarInput {
+    pub state: AppState,
+    pub runtime: HashMap<String, ServiceRuntime>,
+    pub favicons: HashMap<String, cairo::Surface>,
+    pub recent_ids: Vec<String>,
+    pub library: Library,
+    /// The text that it starts with.
+    pub query: String,
+}
+
 pub fn open_magic_bar(
     parent: &gtk::ApplicationWindow,
-    state: AppState,
-    runtime: HashMap<String, ServiceRuntime>,
-    favicons: HashMap<String, cairo::Surface>,
-    recent_ids: Vec<String>,
+    input: MagicBarInput,
     on_execute: impl Fn(MagicBarItem) + 'static,
 ) -> gtk::Window {
+    let MagicBarInput { state, runtime, favicons, recent_ids, library, query } = input;
     let win = gtk::Window::new(gtk::WindowType::Toplevel);
     win.set_transient_for(Some(parent));
     win.set_modal(true);
@@ -79,6 +88,7 @@ pub fn open_magic_bar(
         "> Actions",
         "@ Services",
         "# Workspaces",
+        "+ Todo",
         "Esc Close",
     ] {
         let lbl = gtk::Label::new(Some(hint));
@@ -102,7 +112,7 @@ pub fn open_magic_bar(
             for child in listbox.children() {
                 listbox.remove(&child);
             }
-            let result = build_magic_bar_items(&state, &runtime, &recent_ids, raw_query);
+            let result = build_magic_bar_items(&state, &runtime, &recent_ids, &library, raw_query);
             match result.mode {
                 MagicBarMode::All => mode_chip.hide(),
                 MagicBarMode::Actions => {
@@ -117,6 +127,10 @@ pub fn open_magic_bar(
                     mode_chip.set_text("WORKSPACES");
                     mode_chip.show();
                 }
+                MagicBarMode::Todos => {
+                    mode_chip.set_text("TODO");
+                    mode_chip.show();
+                }
             }
 
             if result.items.is_empty() {
@@ -126,9 +140,16 @@ pub fn open_magic_bar(
                 let empty_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
                 empty_box.set_margin_top(28);
                 empty_box.set_margin_bottom(28);
-                let title = gtk::Label::new(Some("No matching services, workspaces, or actions."));
+                let (title, tip) = match result.mode {
+                    MagicBarMode::Todos => ("Write a todo and press Enter.", "Like: + Call Ann"),
+                    _ => (
+                        "No matching services, workspaces, actions, or todos.",
+                        "Tip: type a domain like linear.app to add it.",
+                    ),
+                };
+                let title = gtk::Label::new(Some(title));
                 title.style_context().add_class("magicbar-title");
-                let tip = gtk::Label::new(Some("Tip: type a domain like linear.app to add it."));
+                let tip = gtk::Label::new(Some(tip));
                 tip.style_context().add_class("magicbar-subtitle");
                 empty_box.pack_start(&title, false, false, 0);
                 empty_box.pack_start(&tip, false, false, 0);
@@ -196,7 +217,8 @@ pub fn open_magic_bar(
         }
     };
 
-    populate("");
+    entry.set_text(&query);
+    populate(&query);
 
     {
         let populate = populate.clone();
@@ -293,7 +315,8 @@ pub fn open_magic_bar(
     });
 
     win.show_all();
-    entry.grab_focus();
+    entry.grab_focus_without_selecting();
+    entry.set_position(-1);
     win
 }
 
@@ -358,7 +381,9 @@ fn build_item_icon(
         MagicBarAction::ReloadService(_) => Icon::Reload,
         MagicBarAction::OpenSettings => Icon::Settings,
         MagicBarAction::OpenDownloads => Icon::Download,
-        MagicBarAction::OpenPanel(PanelPage::Todos) => Icon::Todo,
+        MagicBarAction::OpenPanel(PanelPage::Todos) | MagicBarAction::ShowTodo(_) => Icon::Todo,
+        MagicBarAction::AddTodo { linked: true, .. } => Icon::Globe,
+        MagicBarAction::AddTodo { .. } | MagicBarAction::WriteTodo => Icon::Plus,
         MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,
         MagicBarAction::SetQuiet(_) => Icon::BellOff,
         MagicBarAction::ToggleTheme => {

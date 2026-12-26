@@ -10,10 +10,12 @@ use super::notifications::{notify, reads_tags};
 use super::quiet::unix_now;
 use super::AppController;
 use crate::database::{Database, DatabaseError, Recovered};
-use crate::domain::todos::{clean_title, due_text, reminder_text, step};
+use crate::domain::magic_bar::{todo_item, MagicBarItem};
+use crate::domain::todos::{clean_title, due_text, reminder_text, source, step, Source};
 use crate::domain::types::PanelPage;
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
 use crate::ui::todos::TodoAction;
+use crate::ui::webviews::ViewId;
 
 const COPY_CHECK_SECONDS: u32 = 60 * 60;
 /// A timer for the exact time would run late after the computer slept.
@@ -97,9 +99,7 @@ impl AppController {
             let mut c = ctrl.borrow_mut();
             let read = c.with_database(|database| {
                 let lists = database.lists()?;
-                let shown = lists.iter().find(|list| list.id == page.list.get());
-                page.list.set(shown.or(lists.first()).map_or(0, |list| list.id));
-                let todos = database.todos(page.list.get())?;
+                let todos = database.todos(page.choose_list(&lists))?;
                 Ok((lists, todos, database.overdue_count(&now)?))
             });
             c.show_overdue(&now, read.as_ref().ok().map(|(.., overdue)| *overdue));
@@ -213,6 +213,86 @@ impl AppController {
         page.go_to(id);
     }
 
+    /// The page that the user is on as the link of a new todo, and its name.
+    pub(super) fn page_to_link(&self) -> Option<(Source, String)> {
+        let view = self.pool.id_of(self.page_in_use()?)?;
+        let (_, service_id) = self.origin_of(&view)?;
+        let link = source(service_id.as_deref(), &self.address_of(&view)?)?;
+        let name = match &view {
+            ViewId::Service(id) => self.service_name(Some(id))?.to_string(),
+            ViewId::Page(_) => self.site_of(&view)?,
+        };
+        Some((link, name))
+    }
+
+    /// All open todos for the Magic Bar. The panel tells why there are none if reading them fails.
+    pub(super) fn todo_items(&mut self) -> Vec<MagicBarItem> {
+        let items = self.with_database(|database| {
+            let mut items = Vec::new();
+            for list in database.lists()? {
+                let todos = database.todos(list.id)?;
+                let open = todos.iter().filter(|todo| !todo.done);
+                items.extend(open.map(|todo| todo_item(todo, &list.name)));
+            }
+            Ok(items)
+        });
+        items.unwrap_or_default()
+    }
+
+    /// Adds a todo to the list that the panel showed last, and shows it there.
+    pub(super) fn add_todo(ctrl: &Rc<RefCell<Self>>, title: &str, link: Option<&Source>) {
+        let page = Rc::clone(&ctrl.borrow().todos);
+        let added = ctrl.borrow_mut().with_database(|database| {
+            let list = page.choose_list(&database.lists()?);
+            database.add_todo(list, title, link)
+        });
+        match added {
+            Ok(id) => Self::show_todo(ctrl, id),
+            Err(reason) => {
+                Self::open_panel(ctrl, PanelPage::Todos);
+                page.keep(title);
+                page.say(Some(&reason));
+            }
+        }
+    }
+
+    /// Goes to the page of a todo, by the rules for a link in the service that the page is from.
+    fn open_linked_page(ctrl: &Rc<RefCell<Self>>, id: i64) -> Result<(), String> {
+        let todo = ctrl.borrow_mut().with_database(|database| database.todo(id))?;
+        let Some(saved) = todo.and_then(|todo| todo.source) else {
+            return Ok(());
+        };
+        // Other programs can write into the file.
+        let link = source(saved.service_id.as_deref(), &saved.url);
+        let Source { service_id, url } = link.ok_or("This link cannot be opened.")?;
+        let is_shown_by_service = {
+            let c = ctrl.borrow();
+            let leads_there = |address: &str| source(None, address).is_some_and(|link| link.url == url);
+            let service = c.state.services.iter().find(|service| Some(&service.id) == service_id.as_ref());
+            service.is_some_and(|service| {
+                leads_there(&service.url)
+                    || c.pool.current_url(&service.id).is_some_and(|address| leads_there(&address))
+            })
+        };
+        if let Some(id) = service_id.as_deref().filter(|_| is_shown_by_service) {
+            // They would hide the page.
+            ctrl.borrow_mut().remove_peeks_over(id);
+            Self::show_service(ctrl, id)?;
+            Self::focus_stage(ctrl);
+            return Ok(());
+        }
+        let open = {
+            let (weak, url, service_id) = (Rc::downgrade(ctrl), url.clone(), service_id.clone());
+            move || {
+                if let Some(ctrl) = weak.upgrade() {
+                    Self::open_tab(&ctrl, &url, service_id.as_deref());
+                }
+            }
+        };
+        Self::open_with_address(ctrl, service_id.as_deref(), &url, open);
+        Ok(())
+    }
+
     pub(super) fn run_todo_action(ctrl: &Rc<RefCell<Self>>, action: TodoAction) {
         let page = Rc::clone(&ctrl.borrow().todos);
         page.say(None);
@@ -230,9 +310,20 @@ impl AppController {
                 let Some(title) = clean_title(&page.typed()) else {
                     return Ok(());
                 };
-                ctrl.borrow_mut().with_database(|database| database.add_todo(shown, &title, None))?;
+                let link = page.link();
+                ctrl.borrow_mut()
+                    .with_database(|database| database.add_todo(shown, &title, link.as_ref()))?;
                 page.clear_entry();
             }
+            TodoAction::Link(is_wanted) => {
+                let link = ctrl.borrow().page_to_link().filter(|_| is_wanted);
+                let is_missing = is_wanted && link.is_none();
+                page.set_link(link);
+                if is_missing {
+                    return Err("There is no web page to link to.".to_string());
+                }
+            }
+            TodoAction::OpenLink(id) => return Self::open_linked_page(ctrl, id),
             TodoAction::SetDone(id, done) => {
                 let now = wall_clock_now();
                 ctrl.borrow_mut().with_database(|database| database.set_done(id, done, &now))?;

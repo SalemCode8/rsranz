@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
 
-use crate::domain::todos::{Todo, TodoList, MAX_TITLE};
+use crate::domain::tabs::ShownAddress;
+use crate::domain::todos::{Source, Todo, TodoList, MAX_TITLE};
 use crate::ui::downloads::{set_shown, small_label};
 use crate::ui::drag::{
     accept_drags, drop_index, end_after_drop, mark_drop, offer_drags, scroll_during_drag,
@@ -44,6 +45,9 @@ fn due_label(due: &str, now: &str) -> String {
 pub enum TodoAction {
     /// What the entry holds.
     Add,
+    /// Whether the next todo gets a link to the page that the user is on now.
+    Link(bool),
+    OpenLink(i64),
     SetDone(i64, bool),
     Edit(i64),
     /// Before another one, or to the end.
@@ -105,6 +109,7 @@ struct Row {
     button: gtk::Button,
     title: gtk::Label,
     due: gtk::Label,
+    link: gtk::Button,
 }
 
 impl Row {
@@ -169,6 +174,13 @@ impl Row {
             }
         });
         widget.pack_start(&button, true, true, 0);
+        let link = tool_button(Icon::Globe, "");
+        link.set_valign(gtk::Align::Center);
+        link.connect_clicked({
+            let on_action = Rc::clone(on_action);
+            move |_| on_action(TodoAction::OpenLink(id))
+        });
+        widget.pack_end(&link, false, false, 0);
         widget.connect_key_press_event({
             let on_action = Rc::clone(on_action);
             move |_, event| {
@@ -187,7 +199,7 @@ impl Row {
             }
         });
         widget.show_all();
-        Self { id, widget, check, is_done, button, title, due }
+        Self { id, widget, check, is_done, button, title, due, link }
     }
 
     fn move_to(&self, list: &gtk::Box, has_order: bool) {
@@ -236,6 +248,12 @@ impl Row {
         }
         self.due.set_text(&due);
         self.due.set_visible(!due.is_empty());
+        if let Some(Source { url, .. }) = &todo.source {
+            let name = format!("Open the page on {}", ShownAddress::new(url).site());
+            self.link.set_tooltip_text(Some(&name));
+            set_name(&self.link, &name);
+        }
+        self.link.set_visible(todo.source.is_some());
     }
 }
 
@@ -247,6 +265,9 @@ pub struct TodosPage {
     lists: Rc<RefCell<Vec<TodoList>>>,
     bar: gtk::Box,
     entry: gtk::Entry,
+    link: RefCell<Option<Source>>,
+    link_btn: gtk::ToggleButton,
+    link_label: gtk::Label,
     list_label: gtk::Label,
     empty: gtk::Box,
     /// The open ones, then the button, then the completed ones.
@@ -372,7 +393,11 @@ fn accept_todos(
 }
 
 impl TodosPage {
-    pub fn new(on_action: impl Fn(TodoAction) + 'static) -> Self {
+    /// `page_name` names the page that a link would lead to.
+    pub fn new(
+        page_name: impl Fn() -> Option<String> + 'static,
+        on_action: impl Fn(TodoAction) + 'static,
+    ) -> Self {
         let on_action: OnAction = Rc::new(on_action);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
@@ -385,6 +410,26 @@ impl TodosPage {
         entry.set_placeholder_text(Some("Add a todo"));
         set_name(&entry, "Add a todo");
         add_row.pack_start(&entry, true, true, 0);
+        let link_btn = gtk::ToggleButton::new();
+        link_btn.style_context().add_class("pill-btn");
+        link_btn.style_context().add_class("is-icon");
+        link_btn.add(&build_icon(Icon::Globe, 14));
+        set_name(&link_btn, "Link it to the page you are on");
+        link_btn.set_has_tooltip(true);
+        link_btn.connect_query_tooltip(move |button, _, _, _, tooltip| {
+            let text = match page_name() {
+                _ if button.is_active() => "Add it without a link".to_string(),
+                Some(name) => format!("Link it to {name}"),
+                None => "There is no web page to link to".to_string(),
+            };
+            tooltip.set_text(Some(&text));
+            true
+        });
+        link_btn.connect_toggled({
+            let on_action = Rc::clone(&on_action);
+            move |button| on_action(TodoAction::Link(button.is_active()))
+        });
+        add_row.pack_start(&link_btn, false, false, 0);
         let add_btn = tool_button(Icon::Plus, "Add");
         add_row.pack_start(&add_btn, false, false, 0);
         entry.connect_activate({
@@ -396,6 +441,8 @@ impl TodosPage {
             move |_| on_action(TodoAction::Add)
         });
         bar.pack_start(&add_row, false, false, 0);
+        let link_label = small_label("");
+        bar.pack_start(&link_label, false, false, 0);
 
         let list_btn = gtk::Button::new();
         list_btn.style_context().add_class("pill-btn");
@@ -466,7 +513,12 @@ impl TodosPage {
         root.pack_start(&scrolled, true, true, 0);
 
         root.show_all();
-        for widget in [notice.upcast_ref::<gtk::Widget>(), empty.upcast_ref(), done_btn.upcast_ref()] {
+        for widget in [
+            notice.upcast_ref::<gtk::Widget>(),
+            link_label.upcast_ref(),
+            empty.upcast_ref(),
+            done_btn.upcast_ref(),
+        ] {
             set_shown(widget, false);
         }
         Self {
@@ -475,6 +527,9 @@ impl TodosPage {
             lists,
             bar,
             entry,
+            link: RefCell::default(),
+            link_btn,
+            link_label,
             list_label,
             empty,
             todos,
@@ -528,10 +583,39 @@ impl TodosPage {
         self.entry.text().into()
     }
 
-    /// Ready for the next todo.
+    /// Ready for the next todo, which has no link again.
     pub fn clear_entry(&self) {
         self.entry.set_text("");
-        self.entry.grab_focus();
+        self.set_link(None);
+    }
+
+    /// For a todo that could not be added, unless the user is writing another one here.
+    pub fn keep(&self, title: &str) {
+        if self.entry.text().is_empty() {
+            self.entry.set_text(title);
+        }
+    }
+
+    /// The link that the next todo gets.
+    pub fn link(&self) -> Option<Source> {
+        self.link.borrow().clone()
+    }
+
+    /// Takes a link with the name of its page. The user goes on writing.
+    pub fn set_link(&self, link: Option<(Source, String)>) {
+        let (link, page) = link.unzip();
+        self.link_label.set_text(&format!("With a link to {}", page.unwrap_or_default()));
+        self.link_label.set_visible(link.is_some());
+        self.link_btn.set_active(link.is_some());
+        self.link.replace(link);
+        self.entry.grab_focus_without_selecting();
+    }
+
+    /// The list on screen, or the first one if that is gone.
+    pub fn choose_list(&self, lists: &[TodoList]) -> i64 {
+        let shown = lists.iter().find(|list| list.id == self.list.get());
+        self.list.set(shown.or(lists.first()).map_or(0, |list| list.id));
+        self.list.get()
     }
 
     /// Shows what went wrong, until the next action.

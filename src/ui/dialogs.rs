@@ -8,6 +8,7 @@ use gtk::prelude::*;
 
 use crate::domain::catalog::SERVICE_CATALOG;
 use crate::domain::permissions::kind_label;
+use crate::domain::tabs::ShownAddress;
 use crate::domain::todos::{clean_title, due_text, Todo, TodoList, MAX_TITLE};
 use crate::domain::types::{
     derive_initials, normalize_service_url, ServiceItem, ServiceOptions, SitePermission, Workspace,
@@ -316,6 +317,19 @@ pub fn open_todo_dialog(
         due_row.pack_start(&button, false, false, 0);
     }
 
+    let is_linked = gtk::CheckButton::new();
+    if let Some(link) = &todo.source {
+        let text = format!("Linked to {}", ShownAddress::new(&link.url).site());
+        let label = gtk::Label::new(Some(&text));
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        // A long address does not widen the dialog.
+        label.set_max_width_chars(1);
+        is_linked.add(&label);
+        is_linked.set_active(true);
+        body.pack_start(&is_linked, false, false, 0);
+    }
+
     let error_label = note("");
     error_label.style_context().remove_class("header-subtitle");
     error_label.style_context().add_class("error-banner");
@@ -386,6 +400,7 @@ pub fn open_todo_dialog(
                 title,
                 list_id,
                 due: is_due.is_active().then_some(due),
+                source: todo.source.clone().filter(|_| is_linked.is_active()),
                 ..todo.clone()
             }));
         }

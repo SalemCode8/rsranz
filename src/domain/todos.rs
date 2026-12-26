@@ -1,6 +1,10 @@
+use url::Url;
+
 use super::notification::{one_line, page_text};
+use super::types::is_safe_external_url;
 
 pub const MAX_TITLE: usize = 500;
+const MAX_URL: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoList {
@@ -50,6 +54,14 @@ pub fn reminder_text(todos: &[Todo], markup: bool) -> String {
 /// The title of a todo or the name of a list from what the user typed.
 pub fn clean_title(raw: &str) -> Option<String> {
     Some(one_line(raw, MAX_TITLE)).filter(|title| !title.is_empty())
+}
+
+/// The link to a page, if its address can be opened again. It has no user name and no password.
+pub fn source(service_id: Option<&str>, url: &str) -> Option<Source> {
+    let mut url = Url::parse(url).ok().filter(|_| is_safe_external_url(url))?;
+    let _ = (url.set_username(""), url.set_password(None));
+    let url = String::from(url);
+    (url.len() <= MAX_URL).then(|| Source { service_id: service_id.map(str::to_string), url })
 }
 
 /// The form that `due` has. Two of them compare as text.
@@ -109,6 +121,49 @@ mod tests {
             assert_eq!(step(&todos, id, by), None, "{id} by {by}");
         }
         assert_eq!(step(&[], 7, 1), None);
+    }
+
+    #[test]
+    fn a_link_keeps_the_page_without_the_name_and_password_in_it() {
+        let linked = |url: &str| source(Some("svc"), url).map(|link| link.url);
+        for (url, saved) in [
+            ("https://a.example/x?y=1#z", "https://a.example/x?y=1#z"),
+            ("HTTP://A.example:8080", "http://a.example:8080/"),
+            ("https://ann:secret@a.example/x", "https://a.example/x"),
+            ("https://ann@a.example/", "https://a.example/"),
+        ] {
+            assert_eq!(linked(url).as_deref(), Some(saved));
+        }
+        let link = source(Some("svc"), "https://a.example/").unwrap();
+        assert_eq!(link.service_id.as_deref(), Some("svc"));
+        assert_eq!(source(None, "https://a.example/").unwrap().service_id, None);
+    }
+
+    #[test]
+    fn only_web_pages_can_be_linked() {
+        for url in [
+            "",
+            "about:blank",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "blob:https://a.example/1",
+            "slack://channel?id=1",
+            "switchboard://open?name=a",
+            "a.example",
+            "https://",
+        ] {
+            assert_eq!(source(None, url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_very_long_address_is_not_saved() {
+        let path = |length| format!("https://a.example/{}", "x".repeat(length - 18));
+        assert_eq!(source(None, &path(MAX_URL)).map(|link| link.url), Some(path(MAX_URL)));
+        assert_eq!(source(None, &path(MAX_URL + 1)), None);
+        // It is longer once it is encoded.
+        assert_eq!(source(None, &format!("https://a.example/{}", "é".repeat(1000))), None);
     }
 
     #[test]

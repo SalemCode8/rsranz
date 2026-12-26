@@ -339,6 +339,7 @@ window {
   opacity: 0.45;
 }
 
+.pill-btn:checked,
 .pill-btn.is-active {
   background-color: #0066e6;
   border-color: #0052bd;
@@ -1370,6 +1371,7 @@ window.theme-dark,
   color: #f8fafc;
 }
 
+.theme-dark .pill-btn:checked,
 .theme-dark .pill-btn.is-active {
   background-color: #2563eb;
   border-color: #3b82f6;

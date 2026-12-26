@@ -260,7 +260,13 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
 
     let todos = {
         let holder = Rc::clone(&weak_holder);
-        Rc::new(TodosPage::new(move |action| {
+        let page_name = move || {
+            let ctrl = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade)?;
+            let link = ctrl.try_borrow().ok()?.page_to_link();
+            link.map(|(_, name)| name)
+        };
+        let holder = Rc::clone(&weak_holder);
+        Rc::new(TodosPage::new(page_name, move |action| {
             if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
                 AppController::run_todo_action(&rc, action);
             }
