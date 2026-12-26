@@ -11,13 +11,26 @@ use crate::ui::webviews::WebViewPool;
 
 impl AppController {
     pub(super) fn refresh_stage(&mut self) {
-        let focused = self.window.focused_widget().filter(|focus| focus.is_ancestor(&self.stage_box));
+        let focus = self.window.focused_widget();
+        // An open page dialog takes the keyboard when its page comes on screen, unless that part of
+        // the window is insensitive.
+        let layers = [self.stage_layers.upcast_ref::<gtk::Widget>(), self.stage_box.upcast_ref()];
+        let is_elsewhere =
+            |layer: &gtk::Widget| focus.as_ref().is_some_and(|focus| !focus.is_ancestor(layer));
+        let without_focus = layers.into_iter().find(|layer| is_elsewhere(layer)).cloned();
+        if let Some(layer) = &without_focus {
+            layer.set_sensitive(false);
+        }
+        let focused = focus.filter(|focus| focus.is_ancestor(&self.stage_box));
         self.render_stage();
         // Taking a page out and putting it back drops its keyboard focus.
         if let Some(focused) = focused.filter(|focus| focus.is_ancestor(&self.stage_box)) {
             focused.grab_focus();
         }
         self.render_peeks();
+        if let Some(layer) = without_focus {
+            layer.set_sensitive(true);
+        }
         self.check_find();
     }
 

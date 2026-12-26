@@ -322,6 +322,15 @@ impl WebViewPool {
             });
         }
 
+        view.connect_script_dialog(|view, _| {
+            keep_the_keyboard(view);
+            false
+        });
+        view.connect_authenticate(|view, _| {
+            keep_the_keyboard(view);
+            false
+        });
+
         let frame = (self.callbacks.on_view_created)(id, service, &view);
         (view, frame)
     }
@@ -705,6 +714,26 @@ impl WebViewPool {
             drop(view);
         }
     }
+}
+
+/// A dialog of a page takes the keyboard when it appears. What the user is typing elsewhere must not
+/// go to the page.
+fn keep_the_keyboard(view: &WebView) {
+    let window = view.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
+    let focused = window.and_then(|window| window.focused_widget());
+    if focused.is_none_or(|focus| focus == *view || focus.is_ancestor(view)) {
+        return;
+    }
+    // Nothing in an insensitive widget can take the focus. Giving it back afterwards would be too
+    // late for the address bar, which drops its text when it loses the focus.
+    view.set_sensitive(false);
+    let view = view.downgrade();
+    glib::idle_add_local_full(glib::Priority::HIGH, move || {
+        if let Some(view) = view.upgrade() {
+            view.set_sensitive(true);
+        }
+        glib::ControlFlow::Break
+    });
 }
 
 fn zoom_level(options: &ServiceOptions) -> f64 {

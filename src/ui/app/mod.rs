@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use webkit2gtk::WebView;
 
 use crate::domain::tabs::{PageProblem, TabOrigins};
 use crate::domain::types::{
@@ -144,6 +145,21 @@ fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     } else {
         context.remove_class(class);
     }
+}
+
+fn last_button(widget: &gtk::Widget) -> Option<gtk::Widget> {
+    let children = widget.downcast_ref::<gtk::Container>().map(ContainerExt::children);
+    let inside = children.unwrap_or_default().iter().rev().find_map(last_button);
+    inside.or_else(|| Some(widget.clone()).filter(WidgetExt::can_default))
+}
+
+/// Enter presses the default button of the window, which every page dialog sets when it opens. It
+/// must be the one of the dialog with the keyboard, not of one in the other page of a split.
+fn choose_default_button(window: &gtk::ApplicationWindow) {
+    let focus = window.focused_widget();
+    let page = focus.and_then(|focus| focus.ancestor(WebView::static_type()));
+    let dialog = page.and_then(|page| page.downcast::<WebView>().ok()?.focus_child());
+    window.set_default(dialog.as_ref().and_then(last_button).as_ref());
 }
 
 pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
@@ -456,7 +472,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     // Window-level shortcuts when shell chrome has focus.
     {
         let ctrl = Rc::clone(&controller);
-        window.connect_key_press_event(move |_w, event| {
+        window.connect_key_press_event(move |window, event| {
+            choose_default_button(window);
             if AppController::close_peek_with_key(&ctrl, event) {
                 return glib::Propagation::Stop;
             }
