@@ -365,6 +365,8 @@ impl AppController {
                 let is_beside = event.window() == layer.window()
                     && place.intersect(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)).is_none();
                 if is_beside {
+                    // As with a click into a page, the keyboard leaves the address bar.
+                    AppController::focus_peek(&ctrl);
                     AppController::close_peek(&ctrl, &id);
                 }
                 glib::Propagation::Stop
@@ -438,17 +440,21 @@ impl AppController {
     }
 
     pub(super) fn close_peek(ctrl: &Rc<RefCell<Self>>, id: &str) {
-        let owner_view = {
+        let (owner_view, is_elsewhere) = {
             let mut c = ctrl.borrow_mut();
-            let Some(owner) = c.peeks.iter().find(|p| p.id == id).map(|p| p.owner.clone()) else {
+            let Some(peek) = c.peeks.iter().find(|p| p.id == id) else {
                 return;
             };
+            let owner = peek.owner.clone();
+            // The user may be typing somewhere else when a script closes its window.
+            let focus = c.window.focused_widget();
+            let is_elsewhere = focus.is_some_and(|focus| !focus.is_ancestor(&peek.layer));
             c.remove_peek(id);
             c.render_peeks();
             c.check_find();
-            c.view(&owner).filter(|view| view.is_mapped()).cloned()
+            (c.view(&owner).filter(|view| view.is_mapped()).cloned(), is_elsewhere)
         };
-        if !Self::focus_peek(ctrl) {
+        if !is_elsewhere && !Self::focus_peek(ctrl) {
             if let Some(view) = owner_view {
                 give_keyboard(&view);
             }
@@ -678,7 +684,11 @@ impl AppController {
         let visible = self.visible_peek().map(|peek| peek.id.clone());
         for index in 0..self.peeks.len() {
             let is_visible = visible.as_ref() == Some(&self.peeks[index].id);
-            self.peeks[index].layer.set_visible(is_visible);
+            let layer = &self.peeks[index].layer;
+            // An open dialog in it takes the keyboard when it comes on screen, unless it is insensitive.
+            layer.set_sensitive(layer.is_visible() || self.window.focused_widget().is_none());
+            layer.set_visible(is_visible);
+            layer.set_sensitive(true);
             if is_visible {
                 self.render_peek(&ctrl, index);
             }
