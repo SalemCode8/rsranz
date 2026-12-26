@@ -60,6 +60,13 @@ impl AppController {
                 let (database, recovered) = Database::open(&path).map_err(|err| err.to_string())?;
                 if let Some(recovered) = &recovered {
                     self.todos.say(Some(&recovery_text(recovered)));
+                    // The reminders open the file, too, and the next start knows nothing of this.
+                    let weak = self.self_ref.as_ref().map(Rc::downgrade);
+                    glib::idle_add_local_once(move || {
+                        if let Some(ctrl) = weak.and_then(|weak| weak.upgrade()) {
+                            Self::show_panel(&ctrl, PanelPage::Todos);
+                        }
+                    });
                 }
                 let copy = move || {
                     let path = path.clone();

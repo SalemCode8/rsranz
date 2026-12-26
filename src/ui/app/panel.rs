@@ -63,13 +63,20 @@ impl AppController {
         if !focus.as_ref().is_some_and(|focus| ctrl.borrow().is_in_panel(focus)) {
             panel.focus_before.set(focus.as_ref());
         }
-        panel.show_page(page);
-        panel.root.show();
-        Self::panel_changed(ctrl);
+        Self::show_panel(ctrl, page);
         let shown = panel.stack.visible_child();
         if !shown.is_some_and(|shown| shown.child_focus(gtk::DirectionType::TabForward)) {
             panel.close_btn.grab_focus();
         }
+    }
+
+    /// Leaves the keyboard where it is.
+    pub(super) fn show_panel(ctrl: &Rc<RefCell<Self>>, page: PanelPage) {
+        Self::close_downloads(ctrl);
+        let panel = Rc::clone(&ctrl.borrow().panel);
+        panel.show_page(page);
+        panel.root.show();
+        Self::panel_changed(ctrl);
     }
 
     pub(super) fn close_panel(ctrl: &Rc<RefCell<Self>>) {
