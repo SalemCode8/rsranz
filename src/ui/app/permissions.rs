@@ -20,6 +20,7 @@ use crate::domain::types::{PermissionKind, SitePermission};
 use crate::platform::media::{can_call, can_share_screen};
 use crate::platform::webkit_features::{is_for_clipboard, is_for_screen, is_main_document};
 use crate::ui::icons::{icon_button, Icon};
+use crate::ui::webviews::give_keyboard;
 
 /// A question can appear under a click or a key press that was meant for the page.
 pub(super) const ANSWER_DELAY: Duration = Duration::from_secs(1);
@@ -461,7 +462,7 @@ impl Page {
             let had_focus = focus.is_some_and(|focus| focus.is_ancestor(&bar.root));
             bar.root.hide();
             if let Some(view) = self.live_view().filter(|_| had_focus) {
-                view.grab_focus();
+                give_keyboard(&view);
             }
         }
         self.queue_sync();

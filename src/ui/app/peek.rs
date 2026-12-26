@@ -17,7 +17,7 @@ use crate::domain::types::{is_safe_external_url, LinkTarget, ServiceItem};
 use crate::platform::uri::{parse_link, LinkRequest};
 use crate::ui::dialogs::open_question_dialog;
 use crate::ui::icons::{icon_button, Icon};
-use crate::ui::webviews::{is_held_up, ViewId, WebViewPool, FIND_HOST_CLASS};
+use crate::ui::webviews::{give_keyboard, is_held_up, ViewId, WebViewPool, FIND_HOST_CLASS};
 
 /// For one service or tab. A sign-in window can open another one.
 const MAX_PEEKS: usize = 3;
@@ -450,7 +450,7 @@ impl AppController {
         };
         if !Self::focus_peek(ctrl) {
             if let Some(view) = owner_view {
-                view.grab_focus();
+                give_keyboard(&view);
             }
         }
     }
@@ -597,7 +597,7 @@ impl AppController {
                 c.page_without_keyboard().filter(|_| has_paused).cloned()
             });
             if let Some(page) = page {
-                page.grab_focus();
+                give_keyboard(&page);
             }
         });
         true
@@ -617,7 +617,7 @@ impl AppController {
             })
         };
         if let Some(target) = &target {
-            target.grab_focus();
+            give_keyboard(target);
         }
         target.is_some()
     }

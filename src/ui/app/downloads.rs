@@ -28,6 +28,7 @@ use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::downloads::{DownloadAction, DownloadRow, DownloadsDrawer};
 use crate::ui::icons::{build_icon, Icon};
 use crate::ui::preview::open_preview;
+use crate::ui::webviews::give_keyboard;
 
 const TICK: Duration = Duration::from_millis(500);
 const QUIT_TITLE: &str = "Quit and stop downloads?";
@@ -361,7 +362,7 @@ impl AppController {
         if !open {
             let before = self.downloads.focus_before.upgrade();
             if let Some(before) = before.filter(|widget| widget.is_mapped()) {
-                before.grab_focus();
+                give_keyboard(&before);
             }
         }
         self.show_downloads();

@@ -8,7 +8,7 @@ use webkit2gtk::WebView;
 use super::AppController;
 use crate::domain::types::ServiceItem;
 use crate::ui::icons::{build_icon, icon_button, workspace_icon, Icon};
-use crate::ui::webviews::WebViewPool;
+use crate::ui::webviews::{give_keyboard, WebViewPool};
 
 impl AppController {
     pub(super) fn refresh_stage(&mut self) {
@@ -29,7 +29,7 @@ impl AppController {
         self.render_stage();
         // Taking a page out and putting it back drops its keyboard focus.
         if let Some(focused) = focused.filter(|focus| focus.is_ancestor(&self.stage_box)) {
-            focused.grab_focus();
+            give_keyboard(&focused);
         }
         self.render_peeks();
         without_focus.iter().for_each(|view| view.set_sensitive(true));

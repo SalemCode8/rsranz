@@ -13,7 +13,7 @@ use crate::domain::tabs::{address_to_open, page_label, PageProblem, ShownAddress
 use crate::domain::types::{BrowserTab, DomainError, ShellCommand};
 use crate::ui::favicon::{build_color_dot, build_favicon_area};
 use crate::ui::icons::{build_icon, icon_button, Icon};
-use crate::ui::webviews::{match_tab_shortcut, PageEvent, WebViewPool};
+use crate::ui::webviews::{give_keyboard, match_tab_shortcut, PageEvent, WebViewPool};
 
 const TAB_SAVE_DELAY: Duration = Duration::from_secs(1);
 
@@ -368,7 +368,7 @@ impl AppController {
             id.and_then(|id| c.pool.service_view(id)).filter(|view| view.is_mapped()).cloned()
         };
         match view {
-            Some(view) => view.grab_focus(),
+            Some(view) => give_keyboard(&view),
             None => Self::focus_tab(ctrl),
         }
     }
@@ -384,7 +384,7 @@ impl AppController {
             page.map_or_else(|| c.tab_bar.address.clone().upcast(), |view| view.clone().upcast())
         };
         let target: gtk::Widget = target;
-        target.grab_focus();
+        give_keyboard(&target);
     }
 
     fn open_typed_address(ctrl: &Rc<RefCell<Self>>, text: &str) {

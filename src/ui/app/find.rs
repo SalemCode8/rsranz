@@ -8,7 +8,7 @@ use webkit2gtk::{FindController, FindControllerExt, FindOptions, LoadEvent, WebV
 use super::{set_class, AppController};
 use crate::domain::types::ThemeMode;
 use crate::ui::icons::{icon_button, Icon};
-use crate::ui::webviews::{match_shell_shortcut, FIND_HOST_CLASS};
+use crate::ui::webviews::{give_keyboard, match_shell_shortcut, FIND_HOST_CLASS};
 
 /// Counting takes long on a page with very many matches.
 const MAX_MATCHES: u32 = 1000;
@@ -324,7 +324,7 @@ impl AppController {
     pub(super) fn close_find(ctrl: &Rc<RefCell<Self>>) {
         let bar = ctrl.borrow_mut().find.take();
         if let Some(view) = bar.and_then(FindBar::close) {
-            view.grab_focus();
+            give_keyboard(&view);
         }
     }
 

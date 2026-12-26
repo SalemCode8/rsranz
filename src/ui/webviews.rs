@@ -43,6 +43,10 @@ const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
 
+thread_local! {
+    static APP_MOVES_KEYBOARD: Cell<bool> = const { Cell::new(false) };
+}
+
 type ContextHook = dyn Fn(&str, &WebContext);
 type ViewHook = dyn Fn(&ViewId, Option<&ServiceItem>, &WebView) -> gtk::Overlay;
 /// Gets whether the user clicked. Tells whether that used up the click.
@@ -350,6 +354,15 @@ impl WebViewPool {
                 dialog.unmap();
                 dialog.map();
             }
+        });
+        view.connect_grab_focus(refuse_keyboard_for_scripts);
+        view.connect_focus(|view, _| {
+            // Tab in one page can lead to another, but only once its key press is over.
+            if view.has_focus() || open_dialog(view, ANY_DIALOG).is_some() {
+                return glib::Propagation::Proceed;
+            }
+            give_keyboard(view);
+            glib::Propagation::Stop
         });
 
         let frame = (self.callbacks.on_view_created)(id, service, &view);
@@ -755,12 +768,42 @@ pub fn is_held_up(view: &WebView) -> bool {
     open_dialog(view, SCRIPT_DIALOG).is_some()
 }
 
+/// The widget with the keyboard, unless that is in the page.
+fn focus_elsewhere(view: &WebView) -> Option<gtk::Widget> {
+    let window = view.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
+    let focused = window.and_then(|window| window.focused_widget());
+    focused.filter(|focus| focus != view && !focus.is_ancestor(view))
+}
+
+/// Moves the keyboard for the app. A page takes it from elsewhere only this way, or when the user
+/// clicks or presses a key.
+pub fn give_keyboard(widget: &impl IsA<gtk::Widget>) {
+    APP_MOVES_KEYBOARD.set(true);
+    widget.grab_focus();
+    APP_MOVES_KEYBOARD.set(false);
+}
+
+/// WebKit grabs the focus when a script calls focus() on a window, or sends its own page a Tab key
+/// that leads out of it. What the user is typing elsewhere must not go to the page.
+fn refuse_keyboard_for_scripts(view: &WebView) {
+    use gdk::EventType::{ButtonPress, KeyPress, TouchBegin};
+    let Some(focus) = focus_elsewhere(view) else {
+        return;
+    };
+    let by_user = gtk::current_event()
+        .is_some_and(|event| matches!(event.event_type(), ButtonPress | KeyPress | TouchBegin));
+    // A popover that closes gives the keyboard back to the page, and has ended its grab by then.
+    let popover = focus.ancestor(gtk::Popover::static_type());
+    let is_given_back = popover.is_some_and(|popover| !popover.has_grab());
+    if !by_user && !is_given_back && !APP_MOVES_KEYBOARD.get() {
+        view.stop_signal_emission_by_name("grab-focus");
+    }
+}
+
 /// A dialog of a page takes the keyboard when it appears. What the user is typing elsewhere must not
 /// go to the page.
 fn keep_the_keyboard(view: &WebView) {
-    let window = view.toplevel().and_then(|top| top.downcast::<gtk::Window>().ok());
-    let focused = window.and_then(|window| window.focused_widget());
-    if focused.is_none_or(|focus| focus == *view || focus.is_ancestor(view)) {
+    if focus_elsewhere(view).is_none() {
         return;
     }
     // Nothing in an insensitive widget can take the focus. Giving it back afterwards would be too

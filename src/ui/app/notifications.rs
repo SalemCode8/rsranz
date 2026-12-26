@@ -350,6 +350,8 @@ impl AppController {
             return;
         };
         Self::open_service(ctrl, &service_id);
+        // Pages call focus() for this, but they cannot take the keyboard themselves.
+        Self::focus_stage(ctrl);
         if let Some(source) = source.upgrade() {
             source.clicked();
         }
