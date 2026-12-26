@@ -88,27 +88,44 @@ pub struct Database {
 impl Database {
     /// Opens the file or makes a new one. A damaged file is kept under another name.
     pub fn open(path: &Path) -> Result<(Self, Option<Recovered>), DatabaseError> {
-        match Self::open_checked(path, MIGRATIONS) {
-            Err(DatabaseError::Damaged) => {}
-            opened => return Ok((opened?, None)),
+        if !is_lost(path)? {
+            match Self::open_checked(path, MIGRATIONS) {
+                Err(DatabaseError::Damaged) => {}
+                opened => return Ok((opened?, None)),
+            }
         }
-        let restored = unique_temp_path(path);
-        let recovered = match restore_copy(path, &restored) {
+        let new = unique_temp_path(path);
+        let replaced = Self::replace(path, &new);
+        if replaced.is_err() {
+            for suffix in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(with_suffix(&new, suffix));
+            }
+        }
+        let (database, recovered) = replaced?;
+        Ok((database, Some(recovered)))
+    }
+
+    /// Puts the daily copy in the place of a damaged file, or an empty one.
+    fn replace(path: &Path, new: &Path) -> Result<(Self, Recovered), DatabaseError> {
+        let recovered = match restore_copy(path, new) {
             Ok(time) => Recovered::FromCopy(time),
             Err(DatabaseError::Damaged) => Recovered::Empty,
             Err(DatabaseError::Io(err)) if err.kind() == ErrorKind::NotFound => Recovered::Empty,
-            Err(err) => {
-                let _ = fs::remove_file(&restored);
-                return Err(err);
-            }
+            Err(err) => return Err(err),
         };
-        set_aside(path)?;
         if recovered == Recovered::Empty {
-            let _ = fs::remove_file(&restored);
-        } else {
-            fs::rename(&restored, path)?;
+            let _ = fs::remove_file(new);
+            drop(Self::open_checked(new, MIGRATIONS)?);
         }
-        Ok((Self::open_checked(path, MIGRATIONS)?, Some(recovered)))
+        let kept = set_aside(path)?;
+        let opened = fs::rename(new, path)
+            .map_err(DatabaseError::from)
+            .and_then(|()| Self::open_checked(path, MIGRATIONS));
+        if opened.is_err() {
+            // The next opening must find the damage again, or the user never hears of it.
+            put_back(path, &kept);
+        }
+        Ok((opened?, recovered))
     }
 
     fn open_checked(path: &Path, migrations: &[&str]) -> Result<Self, DatabaseError> {
@@ -186,20 +203,46 @@ fn write_copy(path: &Path, new: &Path) -> Result<(), DatabaseError> {
 /// Puts the daily copy at `target` if it is healthy, and returns its time.
 fn restore_copy(path: &Path, target: &Path) -> Result<SystemTime, DatabaseError> {
     let copy = with_suffix(path, ".bak");
-    let time = fs::metadata(&copy)?.modified()?;
+    let metadata = fs::metadata(&copy)?;
+    if metadata.len() == 0 {
+        return Err(DatabaseError::Damaged);
+    }
     fs::copy(copy, target)?;
     fs::File::open(target)?.sync_all()?;
     drop(Database::open_checked(target, MIGRATIONS)?);
-    Ok(time)
+    Ok(metadata.modified()?)
 }
 
-fn set_aside(path: &Path) -> io::Result<()> {
+/// A file that is missing or empty is new only if nothing is left of an older one.
+fn is_lost(path: &Path) -> io::Result<bool> {
+    let has_content = |suffix| match fs::metadata(with_suffix(path, suffix)) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        metadata => metadata.map(|metadata| metadata.len() > 0),
+    };
+    Ok(!has_content("")? && (has_content("-wal")? || with_suffix(path, ".bak").try_exists()?))
+}
+
+/// Returns the new name of the file, if there was one.
+fn set_aside(path: &Path) -> io::Result<PathBuf> {
     let kept = with_suffix(path, &format!(".{}.damaged", uuid::Uuid::new_v4()));
     match fs::rename(with_suffix(path, "-wal"), with_suffix(&kept, "-wal")) {
         Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    fs::rename(path, kept)
+    match fs::rename(path, &kept) {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+        _ => Ok(kept),
+    }
+}
+
+/// Undoes `set_aside`. The journal comes last, because it must not meet the file of another one.
+fn put_back(path: &Path, kept: &Path) {
+    for suffix in ["", "-wal"] {
+        let place = with_suffix(path, suffix);
+        if fs::rename(with_suffix(kept, suffix), &place).is_err() {
+            let _ = fs::remove_file(place);
+        }
+    }
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -306,6 +349,7 @@ mod tests {
             "middle page" => raw[len / page / 2 * page..][..page].fill(0xA5),
             "last page" => raw[len - page..].fill(0xA5),
             "header" => raw[..64].fill(0xA5),
+            "emptied" => raw.clear(),
             _ => unreachable!(),
         }
     }
@@ -362,7 +406,7 @@ mod tests {
 
     #[test]
     fn the_daily_copy_takes_the_place_of_a_damaged_file() {
-        for kind in DAMAGES {
+        for kind in DAMAGES.into_iter().chain(["emptied"]) {
             let scratch = Scratch::with_todos(100);
             let time = scratch.copy(COPY_AGE * 3);
             add(&open(&scratch.path()), 100..110);
@@ -388,7 +432,7 @@ mod tests {
 
     #[test]
     fn a_damaged_copy_is_not_used() {
-        for kind in DAMAGES {
+        for kind in DAMAGES.into_iter().chain(["emptied"]) {
             let scratch = Scratch::with_todos(100);
             scratch.copy(COPY_AGE);
             let copy = with_suffix(&scratch.path(), ".bak");
@@ -409,22 +453,65 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_kept_with_what_its_journal_holds() {
-        let scratch = Scratch::with_todos(100);
-        let crashed = crash(&scratch, 100..105);
-        let mut raw = fs::read(crashed.path()).unwrap();
-        damage("middle page", &mut raw);
-        fs::write(crashed.path(), &raw).unwrap();
-        let journal = fs::read(with_suffix(&crashed.path(), "-wal")).unwrap();
+        for kind in ["middle page", "emptied"] {
+            let scratch = Scratch::with_todos(100);
+            let crashed = crash(&scratch, 100..105);
+            let mut raw = fs::read(crashed.path()).unwrap();
+            damage(kind, &mut raw);
+            fs::write(crashed.path(), &raw).unwrap();
+            let journal = fs::read(with_suffix(&crashed.path(), "-wal")).unwrap();
 
-        let (database, recovered) = Database::open(&crashed.path()).unwrap();
-        assert_eq!(recovered, Some(Recovered::Empty));
-        assert_eq!(count(&database), 0);
+            let (database, recovered) = Database::open(&crashed.path()).unwrap();
+            assert_eq!(recovered, Some(Recovered::Empty), "{kind}");
+            assert_eq!(count(&database), 0, "{kind}");
+            drop(database);
+            let files = crashed.files();
+            let names = crashed.names();
+            assert_eq!(files.len(), 3, "{names:?}");
+            assert_eq!(names[2], format!("{}-wal", names[1]));
+            assert!(files[1].1 == raw && files[2].1 == journal, "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_daily_copy_takes_the_place_of_a_missing_file() {
+        let scratch = Scratch::with_todos(100);
+        let time = scratch.copy(COPY_AGE * 3);
+        // A crash between the two steps of a recovery leaves the same.
+        set_aside(&scratch.path()).unwrap();
+        let before = scratch.files();
+        assert_eq!(before.len(), 2);
+
+        let (database, recovered) = Database::open(&scratch.path()).unwrap();
+        assert_eq!(recovered, Some(Recovered::FromCopy(time)));
+        assert_eq!(count(&database), 100);
         drop(database);
-        let files = crashed.files();
-        let names = crashed.names();
-        assert_eq!(files.len(), 3, "{names:?}");
-        assert_eq!(names[2], format!("{}-wal", names[1]));
-        assert!(files[1].1 == raw && files[2].1 == journal);
+        assert_eq!(scratch.files().len(), 3);
+        assert!(before.iter().all(|file| scratch.files().contains(file)));
+    }
+
+    #[test]
+    fn a_recovery_that_fails_is_reported_when_it_works() {
+        for has_copy in [true, false] {
+            let scratch = Scratch::with_todos(100);
+            let mut expected = Recovered::Empty;
+            if has_copy {
+                expected = Recovered::FromCopy(scratch.copy(COPY_AGE));
+            }
+            fs::write(scratch.path(), "damaged").unwrap();
+            // SQLite refuses a link, but needs this file only for the one in its final place.
+            let blocked = with_suffix(&scratch.path(), "-shm");
+            std::os::unix::fs::symlink("nowhere", &blocked).unwrap();
+            let opened = Database::open(&scratch.path()).map(drop);
+            assert!(matches!(opened, Err(DatabaseError::Sqlite(_))), "{opened:?}");
+            fs::remove_file(&blocked).unwrap();
+            assert!(fs::read(scratch.path()).unwrap() == b"damaged");
+            assert_eq!(scratch.files().len(), 1 + usize::from(has_copy), "{:?}", scratch.names());
+
+            let (database, recovered) = Database::open(&scratch.path()).unwrap();
+            assert_eq!(recovered, Some(expected));
+            assert_eq!(count(&database), if has_copy { 100 } else { 0 });
+        }
     }
 
     #[test]
