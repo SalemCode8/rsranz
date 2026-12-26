@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib, pango};
@@ -40,6 +41,40 @@ type OnAction = Rc<dyn Fn(TodoAction)>;
 /// The todo that is dragged and the one that it goes before. That is itself until it is dropped.
 type Dragged = Rc<Cell<Option<(i64, Option<i64>)>>>;
 
+/// Keeps a double click or a held key from ticking also the todo that has just moved up.
+#[derive(Default)]
+struct TickGuard {
+    moved_at: Cell<Option<Instant>>,
+    is_key_down: Cell<bool>,
+}
+
+impl TickGuard {
+    fn has_just_moved(&self) -> bool {
+        let time = gtk::Settings::default().map_or(0, |settings| settings.gtk_double_click_time());
+        let time = Duration::from_millis(time.max(0) as u64);
+        self.moved_at.get().is_some_and(|moved_at| moved_at.elapsed() < time)
+    }
+
+    /// Whether this event must not reach the check button of a todo.
+    fn refuses(&self, event: &gdk::Event) -> bool {
+        use gdk::keys::{constants as key, Key};
+        let is_tick_key = event.keyval().map(Key::from).is_some_and(|pressed| {
+            [key::space, key::KP_Space, key::Return, key::ISO_Enter, key::KP_Enter].contains(&pressed)
+        });
+        match event.event_type() {
+            gdk::EventType::ButtonPress | gdk::EventType::TouchBegin => self.has_just_moved(),
+            gdk::EventType::KeyPress if is_tick_key => {
+                self.is_key_down.replace(true) || self.has_just_moved()
+            }
+            gdk::EventType::KeyRelease => {
+                self.is_key_down.set(false);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 struct Row {
     id: i64,
     widget: gtk::Box,
@@ -52,7 +87,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(id: i64, dragged: &Dragged, on_action: &OnAction) -> Self {
+    fn new(id: i64, dragged: &Dragged, guard: &Rc<TickGuard>, on_action: &OnAction) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         widget.style_context().add_class("panel-row");
 
@@ -66,6 +101,10 @@ impl Row {
                     on_action(TodoAction::SetDone(id, check.is_active()));
                 }
             }
+        });
+        check.connect_event({
+            let guard = Rc::clone(guard);
+            move |_, event| guard.refuses(event).into()
         });
         widget.pack_start(&check, false, false, 0);
 
@@ -188,6 +227,7 @@ pub struct TodosPage {
     notice: gtk::Label,
     rows: Rc<RefCell<Vec<Row>>>,
     dragged: Dragged,
+    guard: Rc<TickGuard>,
     on_action: OnAction,
 }
 
@@ -412,6 +452,7 @@ impl TodosPage {
             notice,
             rows,
             dragged,
+            guard: Rc::default(),
             on_action,
         }
     }
@@ -472,17 +513,23 @@ impl TodosPage {
         let focused_id = focused.map(|at| self.rows.borrow()[at].id);
         let mut before = self.rows.take();
         let mut rows = Vec::new();
+        let mut have_moved = false;
         for todo in todos.iter().filter(|todo| show_done || !todo.done) {
             let row = match before.iter().position(|row| row.id == todo.id) {
                 Some(at) => before.remove(at),
-                None => Row::new(todo.id, &self.dragged, &self.on_action),
+                None => Row::new(todo.id, &self.dragged, &self.guard, &self.on_action),
             };
+            have_moved |= row.is_done.get() != todo.done;
             row.move_to(if todo.done { &self.todos } else { &self.open }, !todo.done);
             row.show(todo);
             rows.push(row);
         }
+        have_moved |= !before.is_empty();
         for gone in before {
             gone.take_out();
+        }
+        if have_moved {
+            self.guard.moved_at.set(Some(Instant::now()));
         }
 
         let open = todos.iter().filter(|todo| !todo.done).count();
@@ -509,6 +556,8 @@ impl TodosPage {
                 next.map(|row| (row.check.clone(), same.is_some()))
             };
             let Some((check, is_same)) = next else {
+                // The entry gets the release of a key that is still held.
+                self.guard.is_key_down.set(false);
                 return self.entry.grab_focus();
             };
             let place = self.adjustment.value();
