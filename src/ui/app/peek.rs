@@ -714,7 +714,8 @@ impl AppController {
             let is_visible = visible.as_ref() == Some(&self.peeks[index].id);
             let layer = &self.peeks[index].layer;
             // An open dialog in it takes the keyboard when it comes on screen, unless it is insensitive.
-            layer.set_sensitive(layer.is_visible() || self.window.focused_widget().is_none());
+            // It is also on screen while the whole window is hidden.
+            layer.set_sensitive(layer.get_visible() || self.window.focused_widget().is_none());
             layer.set_visible(is_visible);
             layer.set_sensitive(true);
             if is_visible {
