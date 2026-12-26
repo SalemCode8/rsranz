@@ -36,6 +36,8 @@ pub const FIND_HOST_CLASS: &str = "find-host";
 
 const MINI_WINDOW_SIZE: (i32, i32) = (400, 280);
 
+const ANY_DIALOG: &str = "WebKitWebViewDialog";
+
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
 const DELETE_REPEATS: u32 = 15;
@@ -714,6 +716,18 @@ impl WebViewPool {
             drop(view);
         }
     }
+}
+
+/// WebKit shows the dialogs of a page inside its view.
+fn open_dialog(view: &WebView, kind: &str) -> Option<gtk::Widget> {
+    let kind = glib::Type::from_name(kind)?;
+    let mut dialog = None;
+    view.forall(|child| {
+        if child.type_().is_a(kind) {
+            dialog = Some(child.clone());
+        }
+    });
+    dialog
 }
 
 /// A dialog of a page takes the keyboard when it appears. What the user is typing elsewhere must not

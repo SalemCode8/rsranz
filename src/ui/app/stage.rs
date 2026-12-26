@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
+use webkit2gtk::WebView;
 
 use super::AppController;
 use crate::domain::types::ServiceItem;
@@ -12,15 +13,18 @@ use crate::ui::webviews::WebViewPool;
 impl AppController {
     pub(super) fn refresh_stage(&mut self) {
         let focus = self.window.focused_widget();
-        // An open page dialog takes the keyboard when its page comes on screen, unless that part of
-        // the window is insensitive.
-        let layers = [self.stage_layers.upcast_ref::<gtk::Widget>(), self.stage_box.upcast_ref()];
-        let is_elsewhere =
-            |layer: &gtk::Widget| focus.as_ref().is_some_and(|focus| !focus.is_ancestor(layer));
-        let without_focus = layers.into_iter().find(|layer| is_elsewhere(layer)).cloned();
-        if let Some(layer) = &without_focus {
-            layer.set_sensitive(false);
-        }
+        // An open dialog takes the keyboard when its page comes on screen, unless the page is
+        // insensitive. Not the whole stage: a page that is taken out of it would stay insensitive.
+        let is_elsewhere = |view: &WebView| {
+            let top = view.toplevel().filter(|top| top.is::<gtk::Window>());
+            top.is_none_or(|top| top == self.window)
+                && focus.as_ref().is_some_and(|focus| {
+                    !focus.is_ancestor(&self.stage_box) && !focus.is_ancestor(view)
+                })
+        };
+        let mut without_focus = self.pool.views_with_dialog();
+        without_focus.retain(is_elsewhere);
+        without_focus.iter().for_each(|view| view.set_sensitive(false));
         let focused = focus.filter(|focus| focus.is_ancestor(&self.stage_box));
         self.render_stage();
         // Taking a page out and putting it back drops its keyboard focus.
@@ -28,9 +32,7 @@ impl AppController {
             focused.grab_focus();
         }
         self.render_peeks();
-        if let Some(layer) = without_focus {
-            layer.set_sensitive(true);
-        }
+        without_focus.iter().for_each(|view| view.set_sensitive(true));
         self.check_find();
     }
 

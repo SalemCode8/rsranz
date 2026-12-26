@@ -8,7 +8,7 @@ use webkit2gtk::{
     ResponsePolicyDecisionExt, URIResponseExt, WebView, WebViewExt,
 };
 
-use super::{ViewId, WebViewPool};
+use super::{open_dialog, ViewId, WebViewPool, ANY_DIALOG};
 use crate::domain::tabs::{page_label, same_site, PageStatus};
 use crate::domain::types::{is_safe_external_url, ServiceItem, ServiceOptions, ZoomStep};
 use crate::platform::webkit_features::is_main_document;
@@ -214,8 +214,15 @@ impl WebViewPool {
 
     /// The page that has the keyboard focus, in any window.
     pub fn focused_view(&self) -> Option<&WebView> {
-        let pages = self.pages.values().map(|page| &page.view);
-        self.views.values().chain(pages).find(|view| view.has_focus())
+        self.all_views().find(|view| view.has_focus())
+    }
+
+    fn all_views(&self) -> impl Iterator<Item = &WebView> {
+        self.views.values().chain(self.pages.values().map(|page| &page.view))
+    }
+
+    pub fn views_with_dialog(&self) -> Vec<WebView> {
+        self.all_views().filter(|view| open_dialog(view, ANY_DIALOG).is_some()).cloned().collect()
     }
 
     pub fn service_view(&self, service_id: &str) -> Option<&WebView> {
