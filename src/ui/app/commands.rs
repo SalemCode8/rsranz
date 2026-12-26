@@ -333,7 +333,11 @@ impl AppController {
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
             MagicBarAction::SetQuiet(choice) => ctrl.borrow_mut().set_quiet(choice),
             MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
-            MagicBarAction::OpenDownloads => ctrl.borrow_mut().open_downloads(),
+            MagicBarAction::OpenDownloads => {
+                AppController::close_panel(ctrl);
+                ctrl.borrow_mut().open_downloads();
+            }
+            MagicBarAction::OpenPanel(page) => AppController::open_panel(ctrl, page),
             MagicBarAction::ToggleRail => {
                 AppController::dispatch_command(ctrl, ShellCommand::ToggleRail);
             }
@@ -415,7 +419,11 @@ impl AppController {
                 let entry = ctrl.borrow().tab_bar.address_entry();
                 entry.grab_focus();
             }
-            ShellCommand::ToggleDownloads => ctrl.borrow_mut().toggle_downloads(),
+            ShellCommand::ToggleDownloads => {
+                AppController::close_panel(ctrl);
+                ctrl.borrow_mut().toggle_downloads();
+            }
+            ShellCommand::TogglePanel => AppController::toggle_panel(ctrl),
             ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),
             ShellCommand::SwitchIndex(index) => {
                 let mut c = ctrl.borrow_mut();

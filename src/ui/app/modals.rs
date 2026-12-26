@@ -14,10 +14,12 @@ use crate::platform::uri::LINKED_APPS;
 use crate::platform::{autostart, link_handlers};
 use crate::ui::diagnostics::build_diagnostics_page;
 use crate::ui::dialogs::{
-    open_confirm_dialog, open_divider_dialog, open_service_dialog, open_workspace_dialog,
+    open_confirm_dialog, open_name_dialog, open_service_dialog, open_workspace_dialog,
     EditedService, ServiceDialogAction, WorkspaceDialogAction,
 };
 use crate::ui::settings::{open_settings_dialog, SettingChange};
+
+const DIVIDER_LABEL: &str = "Label (optional)";
 
 /// Opens at the pointer after a right click, and below the item otherwise.
 fn popup_menu(menu: &gtk::Menu, anchor: &gtk::Widget) {
@@ -190,7 +192,7 @@ impl AppController {
                     let window = ctrl.borrow().window.clone();
                     let ctrl = Rc::clone(&ctrl);
                     let svc_id = svc_id.clone();
-                    open_divider_dialog(&window, None, move |label| {
+                    open_name_dialog(&window, "Add divider", DIVIDER_LABEL, None, move |label| {
                         let mut c = ctrl.borrow_mut();
                         c.state.add_separator(label, &svc_id, new_id);
                         c.save_and_render();
@@ -239,7 +241,8 @@ impl AppController {
                     let window = ctrl.borrow().window.clone();
                     let ctrl = Rc::clone(&ctrl);
                     let id = separator.id.clone();
-                    open_divider_dialog(&window, Some(&separator.label), move |label| {
+                    let current = Some(separator.label.as_str());
+                    open_name_dialog(&window, "Rename divider", DIVIDER_LABEL, current, move |label| {
                         let mut c = ctrl.borrow_mut();
                         c.state.rename_separator(&id, label);
                         c.save_and_render();

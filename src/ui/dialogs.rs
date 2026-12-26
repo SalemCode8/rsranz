@@ -8,6 +8,7 @@ use gtk::prelude::*;
 
 use crate::domain::catalog::SERVICE_CATALOG;
 use crate::domain::permissions::kind_label;
+use crate::domain::todos::{clean_title, due_text, Todo, TodoList, MAX_TITLE};
 use crate::domain::types::{
     derive_initials, normalize_service_url, ServiceItem, ServiceOptions, SitePermission, Workspace,
     WORKSPACE_COLORS, WORKSPACE_ICONS,
@@ -17,6 +18,7 @@ use crate::ui::favicon::{
     sanitize_css_color, IconChange, ICON_FILE_HINT,
 };
 use crate::ui::icons::{build_icon, workspace_icon};
+use crate::ui::panel::set_name;
 use crate::ui::webviews::accepts_user_agent;
 
 const URL_PLACEHOLDER: &str = "app.slack.com/client";
@@ -133,13 +135,14 @@ pub fn open_question_dialog(
     }
 }
 
-/// Asks for the label of a new divider, or of an existing one if there is a `current` label.
-pub fn open_divider_dialog(
+/// Asks for the name of something new, or of something that exists if there is a `current` name.
+pub fn open_name_dialog(
     parent: &gtk::ApplicationWindow,
+    title: &str,
+    label: &str,
     current: Option<&str>,
     on_done: impl Fn(&str) + 'static,
 ) {
-    let title = if current.is_some() { "Rename divider" } else { "Add divider" };
     let dialog = gtk::Dialog::with_buttons(
         Some(title),
         Some(parent),
@@ -156,8 +159,9 @@ pub fn open_divider_dialog(
     dialog.content_area().add(&body);
 
     let entry = gtk::Entry::new();
+    entry.set_max_length(MAX_TITLE as i32);
     entry.set_text(current.unwrap_or(""));
-    let label = gtk::Label::new(Some("Label (optional)"));
+    let label = gtk::Label::new(Some(label));
     label.set_halign(gtk::Align::Start);
     label.style_context().add_class("field-label");
     label.set_mnemonic_widget(Some(&entry));
@@ -196,6 +200,201 @@ pub fn open_divider_dialog(
     dialog.show_all();
     dialog.present();
     entry.grab_focus();
+}
+
+pub enum TodoDialogAction<'a> {
+    Save(&'a Todo),
+    Delete(i64),
+}
+
+fn time_field(name: &str, max: i32) -> gtk::SpinButton {
+    let field = gtk::SpinButton::with_range(0.0, max.into(), 1.0);
+    field.set_wrap(true);
+    field.set_width_chars(2);
+    field.connect_output(|field| {
+        field.set_text(&format!("{:02}", field.value_as_int()));
+        glib::Propagation::Stop
+    });
+    set_name(&field, name);
+    field
+}
+
+/// The dialog stays open with the reason if `on_action` fails.
+pub fn open_todo_dialog(
+    parent: &gtk::ApplicationWindow,
+    todo: Todo,
+    lists: &[TodoList],
+    now: &glib::DateTime,
+    on_action: impl Fn(TodoDialogAction) -> Result<(), String> + 'static,
+) {
+    let dialog = gtk::Dialog::with_buttons(
+        Some("Edit todo"),
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        &[],
+    );
+    dialog.set_default_size(400, -1);
+    dialog.set_resizable(false);
+    if parent.style_context().has_class("theme-dark") {
+        dialog.style_context().add_class("theme-dark");
+    }
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.style_context().add_class("dialog-body");
+    dialog.content_area().add(&body);
+
+    let title = gtk::Entry::new();
+    title.set_max_length(MAX_TITLE as i32);
+    title.set_text(&todo.title);
+    let column = field_column("Title", &title);
+    column.pack_start(&title, false, false, 0);
+    body.pack_start(&column, false, false, 0);
+
+    let list = gtk::ComboBoxText::new();
+    for cell in list.cells() {
+        cell.set_property("ellipsize", gtk::pango::EllipsizeMode::End);
+    }
+    for TodoList { id, name, .. } in lists {
+        list.append(Some(&id.to_string()), name);
+    }
+    list.set_active_id(Some(&todo.list_id.to_string()));
+    let column = field_column("List", &list);
+    column.pack_start(&list, false, false, 0);
+    body.pack_start(&column, false, false, 0);
+
+    let is_due = gtk::CheckButton::with_label("Due");
+    let due_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    due_row.pack_start(&is_due, true, true, 0);
+    body.pack_start(&due_row, false, false, 0);
+
+    let when = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let calendar = gtk::Calendar::new();
+    set_name(&calendar, "Due date");
+    when.pack_start(&calendar, false, false, 0);
+    let time_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let (hour, minute) = (time_field("Hour", 23), time_field("Minute", 59));
+    time_row.pack_start(&gtk::Label::new(Some("Time")), false, false, 0);
+    time_row.pack_start(&hour, false, false, 0);
+    time_row.pack_start(&gtk::Label::new(Some(":")), false, false, 0);
+    time_row.pack_start(&minute, false, false, 0);
+    when.pack_start(&time_row, false, false, 0);
+    is_due.bind_property("active", &when, "sensitive").sync_create().build();
+    body.pack_start(&when, false, false, 0);
+
+    let set_time = {
+        let (calendar, hour, minute) = (calendar.clone(), hour.clone(), minute.clone());
+        move |date: &glib::DateTime, at_hour: i32, at_minute: i32| {
+            let (year, month, day) = date.ymd();
+            calendar.select_month(month as u32 - 1, year as u32);
+            calendar.select_day(day as u32);
+            hour.set_value(at_hour.into());
+            minute.set_value(at_minute.into());
+        }
+    };
+    let tomorrow = now.add_days(1).unwrap_or_else(|_| now.clone());
+    let in_an_hour = now.add_hours(1).unwrap_or_else(|_| now.clone());
+    // Any time zone will do, but in this one every time of the day exists.
+    let due = todo.due.as_ref().and_then(|due| {
+        let due = format!("{}:00", due.replace(' ', "T"));
+        glib::DateTime::from_iso8601(&due, Some(&glib::TimeZone::utc())).ok()
+    });
+    is_due.set_active(due.is_some());
+    match due {
+        Some(due) => set_time(&due, due.hour(), due.minute()),
+        None => set_time(&tomorrow, 9, 0),
+    }
+    let (soon_hour, soon_minute) = (in_an_hour.hour(), in_an_hour.minute());
+    for (label, date, at_hour, at_minute) in [
+        ("In 1 hour", in_an_hour, soon_hour, soon_minute),
+        ("Tomorrow 09:00", tomorrow, 9, 0),
+    ] {
+        let button = gtk::Button::with_label(label);
+        button.style_context().add_class("preset-btn");
+        let (is_due, set_time) = (is_due.clone(), set_time.clone());
+        button.connect_clicked(move |_| {
+            is_due.set_active(true);
+            set_time(&date, at_hour, at_minute);
+        });
+        due_row.pack_start(&button, false, false, 0);
+    }
+
+    let error_label = note("");
+    error_label.style_context().remove_class("header-subtitle");
+    error_label.style_context().add_class("error-banner");
+    error_label.set_no_show_all(true);
+    body.pack_start(&error_label, false, false, 0);
+
+    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer.set_margin_top(6);
+    let delete_btn = gtk::Button::with_label("Delete");
+    delete_btn.style_context().add_class("btn-danger");
+    footer.pack_start(&delete_btn, false, false, 0);
+    let save_btn = gtk::Button::with_label("Save changes");
+    save_btn.style_context().add_class("btn-primary");
+    footer.pack_end(&save_btn, false, false, 0);
+    let cancel_btn = gtk::Button::with_label("Cancel");
+    cancel_btn.style_context().add_class("btn-secondary");
+    footer.pack_end(&cancel_btn, false, false, 0);
+    body.pack_start(&footer, false, false, 0);
+
+    title.connect_activate({
+        let save_btn = save_btn.downgrade();
+        move |_| {
+            if let Some(button) = save_btn.upgrade() {
+                button.clicked();
+            }
+        }
+    });
+    let close = {
+        let dialog = dialog.downgrade();
+        move || {
+            if let Some(dialog) = dialog.upgrade() {
+                dialog.close();
+            }
+        }
+    };
+    cancel_btn.connect_clicked({
+        let close = close.clone();
+        move |_| close()
+    });
+    let finish = Rc::new({
+        let error_label = error_label.clone();
+        move |action: TodoDialogAction| match on_action(action) {
+            Ok(()) => close(),
+            Err(reason) => {
+                error_label.set_text(&reason);
+                error_label.show();
+            }
+        }
+    });
+    delete_btn.connect_clicked({
+        let (finish, id) = (Rc::clone(&finish), todo.id);
+        move |_| finish(TodoDialogAction::Delete(id))
+    });
+    save_btn.connect_clicked({
+        let title = title.clone();
+        move |_| {
+            let Some(title) = clean_title(&title.text()) else {
+                error_label.set_text("Enter a title.");
+                error_label.show();
+                return;
+            };
+            let (year, month, day) = calendar.date();
+            // No day is selected after a click on the selected one.
+            let date = (year as i32, month as i32 + 1, day.max(1) as i32);
+            let due = due_text(date, hour.value_as_int(), minute.value_as_int());
+            let list_id = list.active_id().and_then(|id| id.parse().ok()).unwrap_or(todo.list_id);
+            finish(TodoDialogAction::Save(&Todo {
+                title,
+                list_id,
+                due: is_due.is_active().then_some(due),
+                ..todo.clone()
+            }));
+        }
+    });
+
+    dialog.show_all();
+    dialog.present();
+    title.grab_focus();
 }
 
 fn field_column(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {

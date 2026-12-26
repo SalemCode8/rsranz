@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::quiet::QuietChoice;
 use super::types::{
-    hostname_of, normalize_service_url, AppState, BadgeCounts, ServiceRuntime, ThemeMode,
+    hostname_of, normalize_service_url, AppState, BadgeCounts, PanelPage, ServiceRuntime, ThemeMode,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +51,7 @@ pub enum MagicBarAction {
     SetQuiet(QuietChoice),
     OpenSettings,
     OpenDownloads,
+    OpenPanel(PanelPage),
     ToggleRail,
     NewTab,
 }
@@ -77,7 +78,7 @@ pub struct MagicBarResult {
     pub items: Vec<MagicBarItem>,
 }
 
-const MAX_ITEMS: usize = 24;
+const MAX_ITEMS: usize = 25;
 
 pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     let trimmed = raw.trim_start();
@@ -434,6 +435,19 @@ pub fn build_magic_bar_items(
             shortcut: Some("Ctrl+J".to_string()),
             status_tag: None,
             action: MagicBarAction::OpenDownloads,
+        },
+        MagicBarItem {
+            id: "act:panel:todos".to_string(),
+            group: MagicBarGroup::Actions,
+            title: PanelPage::Todos.title().to_string(),
+            subtitle: "Your lists in the side panel".to_string(),
+            keywords: vec!["tasks".to_string(), "reminders".to_string(), "side panel".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: (state.settings.panel_page == PanelPage::Todos).then(|| "F9".to_string()),
+            status_tag: None,
+            action: MagicBarAction::OpenPanel(PanelPage::Todos),
         },
         MagicBarItem {
             id: "act:settings".to_string(),
@@ -1143,6 +1157,41 @@ mod tests {
             let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
             let found = res.items.iter().any(|i| i.action == MagicBarAction::OpenDownloads);
             assert!(found, "{query}");
+        }
+    }
+
+    #[test]
+    fn todos_are_found_by_name_and_with_the_key_of_the_panel() {
+        let state = AppState::initial_with_id(seq_id());
+        for query in ["todos", ">todos", "tasks", "side panel"] {
+            let res = build_magic_bar_items(&state, &HashMap::new(), &[], query);
+            let todos = MagicBarAction::OpenPanel(PanelPage::Todos);
+            let found = res.items.iter().find(|item| item.action == todos).expect(query);
+            assert_eq!(found.title, "Todos");
+            assert_eq!(found.shortcut.as_deref(), Some("F9"));
+        }
+    }
+
+    #[test]
+    fn the_list_of_all_actions_has_room_for_every_action() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let [mail, chat, ..] = ["Mail", "Chat", "Docs", "Code", "News"].map(|name| {
+            state.create_service(name, "a.example", None, "", "", true, &mut make_id).unwrap()
+        });
+        state.activate_service(&mail).unwrap();
+        let shown = |state: &AppState| -> Vec<String> {
+            let res = build_magic_bar_items(state, &HashMap::new(), &[], ">");
+            res.items.into_iter().map(|item| item.id).collect()
+        };
+        for split in [false, true] {
+            if split {
+                state.enable_split(&mail, &chat, None).unwrap();
+            }
+            let shown = shown(&state);
+            assert!(shown.contains(&"act:panel:todos".to_string()), "{shown:?}");
+            // The last action of the list.
+            assert!(shown.contains(&"act:edit-workspace".to_string()), "{shown:?}");
         }
     }
 

@@ -655,6 +655,12 @@ impl AppController {
         focus.ancestor(gtk::Popover::static_type()).is_some()
             || self.is_in_find_bar(focus)
             || self.is_in_downloads(focus)
+            || self.is_in_panel(focus)
+    }
+
+    /// Whether a preview covers this widget of the stage.
+    pub(super) fn is_under_peek(&self, widget: &gtk::Widget) -> bool {
+        self.visible_peek().is_some() && widget.is_ancestor(&self.stage_box)
     }
 
     /// Esc closes the preview on screen, unless it is meant for a menu or a bar over it.

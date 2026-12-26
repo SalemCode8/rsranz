@@ -333,6 +333,27 @@ pub struct AppSettings {
     pub search_engine: SearchEngine,
     /// Shows a service with a running call in a small window when the user leaves it.
     pub auto_mini_window: bool,
+    pub panel_open: bool,
+    pub panel_page: PanelPage,
+    pub show_done_todos: bool,
+}
+
+/// What the side panel shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelPage {
+    #[default]
+    Todos,
+}
+
+impl PanelPage {
+    pub const ALL: [Self; 1] = [Self::Todos];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Todos => "Todos",
+        }
+    }
 }
 
 /// Where links that would open a new window go.
@@ -387,6 +408,9 @@ impl Default for AppSettings {
             refused_links: Vec::new(),
             search_engine: SearchEngine::default(),
             auto_mini_window: false,
+            panel_open: false,
+            panel_page: PanelPage::default(),
+            show_done_todos: false,
         }
     }
 }
@@ -457,6 +481,7 @@ pub enum ShellCommand {
     ReloadActive,
     ToggleRail,
     ToggleDownloads,
+    TogglePanel,
     Zoom(ZoomStep),
     SwitchIndex(usize),
     Find,

@@ -40,6 +40,8 @@ pub enum Icon {
     BellOff,
     Inbox,
     Download,
+    Panel,
+    Todo,
     Home,
     Briefcase,
     Code,
@@ -332,6 +334,17 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.line_to(16.5, 10.5);
             cr.move_to(4.5, 20.0);
             cr.line_to(19.5, 20.0);
+        }
+        Icon::Panel => {
+            for (x, y) in [(4.0, 4.0), (13.5, 4.0), (4.0, 13.5), (13.5, 13.5)] {
+                rounded_rect(cr, x, y, 6.5, 6.5, 1.5);
+            }
+        }
+        Icon::Todo => {
+            rounded_rect(cr, 4.0, 4.0, 16.0, 16.0, 3.0);
+            cr.move_to(8.0, 12.2);
+            cr.line_to(11.0, 15.2);
+            cr.line_to(16.2, 9.0);
         }
         Icon::Home => {
             cr.move_to(3.5, 10.5);

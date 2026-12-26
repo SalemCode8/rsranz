@@ -443,7 +443,8 @@ window {
 .tab-strip button:focus,
 .tab-toolbar button:focus,
 .find-bar button:focus,
-.peek-bar button:focus {
+.peek-bar button:focus,
+.side-panel button:focus {
   border-color: #0066e6;
   box-shadow: 0 0 0 1px #0066e6;
 }
@@ -514,25 +515,30 @@ window {
   color: #ffffff;
 }
 
-/* Downloads drawer */
-.downloads-drawer {
+/* Downloads drawer and side panel, which share their place */
+.downloads-drawer,
+.side-panel {
   background-color: #e6ecf3;
   border-left: 1px solid #96a4b8;
 }
 
 .downloads-drawer scrolledwindow,
-.downloads-drawer viewport {
+.downloads-drawer viewport,
+.side-panel scrolledwindow,
+.side-panel viewport {
   background-color: transparent;
   background-image: none;
   border: none;
 }
 
-.downloads-top {
+.downloads-top,
+.panel-top {
   border-bottom: 1px solid #b6c2d3;
   padding: 8px 12px;
 }
 
-.downloads-drawer .error-banner {
+.downloads-drawer .error-banner,
+.side-panel .error-banner {
   margin: 10px 12px;
 }
 
@@ -579,6 +585,56 @@ window {
   border: none;
   border-radius: 3px;
   min-height: 5px;
+}
+
+.panel-bar {
+  border-bottom: 1px solid #b6c2d3;
+  padding: 10px 12px;
+}
+
+.panel-row {
+  border-bottom: 1px solid #c6d0dd;
+  padding: 4px 12px;
+}
+
+.panel-row check {
+  margin: 7px 2px;
+}
+
+.panel-row checkbutton:focus check {
+  border-color: #0066e6;
+  box-shadow: 0 0 0 2px rgba(0, 102, 230, 0.4);
+}
+
+.panel-row-title,
+.panel-heading {
+  background-color: transparent;
+  background-image: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  box-shadow: none;
+  color: #111827;
+  padding: 4px 6px;
+}
+
+.panel-heading {
+  color: #3b4554;
+  font-size: 12px;
+  font-weight: 600;
+  margin: 6px 12px;
+}
+
+.panel-row-title:hover,
+.panel-heading:hover {
+  background-color: #d3dce7;
+}
+
+.panel-row.is-done label {
+  color: #4b5563;
+}
+
+.panel-row.is-done label:first-child {
+  text-decoration-line: line-through;
 }
 
 /* Questions of a page, over the page that asks */
@@ -874,6 +930,11 @@ entry {
 entry:focus {
   border-color: #0066e6;
   box-shadow: 0 0 0 2px rgba(0, 102, 230, 0.24);
+}
+
+calendar:disabled,
+.side-panel entry:disabled {
+  opacity: 0.5;
 }
 
 .code-field {
@@ -1336,17 +1397,22 @@ window.theme-dark,
   color: #ffffff;
 }
 
-.theme-dark .downloads-drawer {
+.theme-dark .downloads-drawer,
+.theme-dark .side-panel {
   background-color: #181e29;
   border-left: 1px solid #2b3445;
 }
 
 .theme-dark .downloads-top,
-.theme-dark .download-row {
+.theme-dark .download-row,
+.theme-dark .panel-top,
+.theme-dark .panel-bar,
+.theme-dark .panel-row {
   border-bottom-color: #2b3445;
 }
 
-.theme-dark .downloads-drawer .error-banner {
+.theme-dark .downloads-drawer .error-banner,
+.theme-dark .side-panel .error-banner {
   background-color: #451a1d;
   border-color: #991b1b;
   color: #fca5a5;
@@ -1366,6 +1432,23 @@ window.theme-dark,
 
 .theme-dark .download-row progress {
   background-color: #3b82f6;
+}
+
+.theme-dark .panel-row-title {
+  color: #f1f5f9;
+}
+
+.theme-dark .panel-heading {
+  color: #cbd5e1;
+}
+
+.theme-dark .panel-row-title:hover,
+.theme-dark .panel-heading:hover {
+  background-color: #252e3e;
+}
+
+.theme-dark .panel-row.is-done label {
+  color: #94a3b8;
 }
 
 .theme-dark .permission-bar {
@@ -1487,14 +1570,16 @@ dialog.theme-dark .field-label {
   color: #cbd5e1;
 }
 
-dialog.theme-dark entry {
+dialog.theme-dark entry,
+.theme-dark .side-panel entry {
   background-color: #0f131a;
   border: 1px solid #39455c;
   color: #f1f5f9;
   box-shadow: none;
 }
 
-dialog.theme-dark entry:focus {
+dialog.theme-dark entry:focus,
+.theme-dark .side-panel entry:focus {
   border-color: #3b82f6;
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.30);
 }

@@ -1,3 +1,4 @@
+mod database;
 mod domain;
 mod persistence;
 mod platform;

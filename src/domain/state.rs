@@ -1478,6 +1478,8 @@ mod tests {
             keep_all_workspaces_loaded: false,
             do_not_disturb_until: Some(1_800_000_000),
             refused_links: vec!["tg".to_string()],
+            panel_open: true,
+            show_done_todos: true,
             ..AppSettings::default()
         };
         let kept = sanitize_loaded_state(state.clone()).unwrap();
@@ -1621,6 +1623,8 @@ mod tests {
             ("/services/0/options/custom_css", serde_json::json!(null)),
             ("/settings/do_not_disturb_until", serde_json::json!(-1)),
             ("/settings/compact_tiles", serde_json::json!(1)),
+            ("/settings/panel_page", serde_json::json!("x")),
+            ("/settings/panel_open", serde_json::json!("yes")),
         ] {
             let mut damaged = saved.clone();
             *damaged.pointer_mut(path).unwrap() = bad;

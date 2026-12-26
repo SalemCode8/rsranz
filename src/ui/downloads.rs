@@ -49,7 +49,7 @@ pub struct DownloadsDrawer {
     on_action: OnAction,
 }
 
-fn small_label(text: &str) -> gtk::Label {
+pub fn small_label(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.set_line_wrap(true);
@@ -61,7 +61,7 @@ fn small_label(text: &str) -> gtk::Label {
     label
 }
 
-fn set_shown(widget: &impl IsA<gtk::Widget>, shown: bool) {
+pub fn set_shown(widget: &impl IsA<gtk::Widget>, shown: bool) {
     widget.set_no_show_all(true);
     widget.set_visible(shown);
 }

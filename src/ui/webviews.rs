@@ -866,11 +866,14 @@ pub fn match_shell_shortcut(event: &gdk::EventKey) -> Option<ShellCommand> {
     let has_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
     let has_alt = state.contains(gdk::ModifierType::MOD1_MASK);
     let has_shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+    let keyval = event.keyval();
+    if keyval == gdk::keys::constants::F9 && !has_ctrl && !has_alt && !has_shift {
+        return Some(ShellCommand::TogglePanel);
+    }
     if !has_ctrl || has_alt {
         return None;
     }
 
-    let keyval = event.keyval();
     let ch = keyval.to_unicode().map(|c| c.to_ascii_lowercase());
     match (ch, has_shift) {
         (Some('k'), false) => Some(ShellCommand::ToggleMagicBar),

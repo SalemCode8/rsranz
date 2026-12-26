@@ -8,5 +8,6 @@ pub mod permissions;
 pub mod quiet;
 pub mod state;
 pub mod tabs;
+pub mod todos;
 pub mod types;
 pub mod unread;

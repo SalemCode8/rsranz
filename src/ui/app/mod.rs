@@ -6,6 +6,7 @@ mod header;
 mod mini_window;
 mod modals;
 mod notifications;
+mod panel;
 mod peek;
 mod permissions;
 mod quiet;
@@ -13,6 +14,7 @@ mod rail;
 mod rail_drag;
 mod stage;
 mod tabs;
+mod todos;
 mod tray;
 
 use std::cell::{Cell, RefCell};
@@ -25,13 +27,16 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use webkit2gtk::WebView;
 
+use crate::database::Database;
 use crate::domain::tabs::{PageProblem, TabOrigins};
 use crate::domain::types::{
-    AppState, RailEntry, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+    AppState, PanelPage, RailEntry, ThemeMode, WindowGeometry, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::persistence::StateStore;
 use crate::platform::tray::Tray;
 use crate::ui::icons::{build_icon, icon_button, Icon};
+use crate::ui::panel::SidePanel;
+use crate::ui::todos::TodosPage;
 use crate::ui::webviews::{
     match_shell_shortcut, PageEvent, WebViewCallbacks, WebViewPool, FIND_HOST_CLASS,
 };
@@ -101,6 +106,10 @@ pub struct AppController {
     notifications: notifications::Slots,
     watching_quiet_end: bool,
     downloads: downloads::Downloads,
+    panel: Rc<SidePanel>,
+    todos: Rc<TodosPage>,
+    /// Opened when it is needed first.
+    database: Option<Database>,
 }
 
 fn restore_geometry(window: &gtk::ApplicationWindow, geometry: &WindowGeometry) {
@@ -245,12 +254,22 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         })
     };
 
+    let todos = {
+        let holder = Rc::clone(&weak_holder);
+        Rc::new(TodosPage::new(move |action| {
+            if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                AppController::run_todo_action(&rc, action);
+            }
+        }))
+    };
+    let panel = Rc::new(SidePanel::new(&[(PanelPage::Todos, &todos.root)]));
+
     // Right main column: whisper-thin 36px header strip + stage.
     let main_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
     main_col.set_hexpand(true);
     main_col.style_context().add_class(FIND_HOST_CLASS);
     let header_box = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    // The header is rebuilt with every page title, but its download button stays.
+    // The header is rebuilt with every page title, but its last two buttons stay.
     let header_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_row.style_context().add_class("header-strip");
     header_row.pack_start(&header_box, true, true, 0);
@@ -266,6 +285,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let header_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     header_row.pack_start(&header_actions, false, false, 0);
     header_row.pack_start(&downloads.button, false, false, 0);
+    header_row.pack_start(&panel.button, false, false, 0);
     main_col.pack_start(&header_row, false, false, 0);
     let tab_bar = tabs::TabBar::new(&main_col);
 
@@ -278,6 +298,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let stage_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     stage_row.pack_start(&stage_layers, true, true, 0);
     stage_row.pack_start(&downloads.drawer.root, false, false, 0);
+    stage_row.pack_start(&panel.root, false, false, 0);
     main_col.pack_start(&stage_row, true, true, 0);
 
     root.pack_start(&main_col, true, true, 0);
@@ -434,6 +455,9 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         notifications: Default::default(),
         watching_quiet_end: false,
         downloads,
+        panel,
+        todos,
+        database: None,
     }));
 
     *weak_holder.borrow_mut() = Some(Rc::downgrade(&controller));
@@ -557,6 +581,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     AppController::start_quiet(&controller);
     AppController::start_notifications(&controller);
     AppController::start_downloads(&controller);
+    AppController::start_panel(&controller);
     controller.borrow_mut().follow_linked_apps();
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);

@@ -12,6 +12,7 @@ use crate::domain::tabs::TABS_SESSION;
 use crate::domain::types::AppState;
 
 const STATE_FILE: &str = "state.json";
+const DATABASE_FILE: &str = "switchboard.db";
 const DOWNLOADS_FILE: &str = "downloads.json";
 const DELETED_DIR: &str = "deleted";
 const ICON_FILE: &str = "icon.png";
@@ -59,6 +60,10 @@ impl StateStore {
 
     pub fn state_path(&self) -> PathBuf {
         self.base_dir.join(STATE_FILE)
+    }
+
+    pub fn database_path(&self) -> PathBuf {
+        self.base_dir.join(DATABASE_FILE)
     }
 
     pub fn session_paths(&self, service_id: &str) -> SessionPaths {
@@ -253,7 +258,7 @@ fn replace_private(target: &Path, raw: &[u8]) -> io::Result<()> {
     saved
 }
 
-fn unique_temp_path(target: &Path) -> PathBuf {
+pub fn unique_temp_path(target: &Path) -> PathBuf {
     let name = target
         .file_name()
         .and_then(|n| n.to_str())

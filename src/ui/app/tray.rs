@@ -253,6 +253,8 @@ impl AppController {
             self.persist();
         }
         self.pool.destroy_all();
+        // Leaves one file behind instead of three.
+        self.database = None;
         self.self_ref = None;
     }
 }

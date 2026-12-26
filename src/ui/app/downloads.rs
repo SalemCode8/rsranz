@@ -19,6 +19,7 @@ use crate::domain::downloads::{
 };
 use crate::domain::state::new_id;
 use crate::domain::tabs::TABS_SESSION;
+use crate::domain::types::ShellCommand;
 use crate::platform::downloads::{
     download_folder, is_network_process_running, is_there, open_with_default_program,
     opening_of, partial_path, place, remove_partial, session_process,
@@ -347,7 +348,7 @@ impl AppController {
         let weak = Rc::downgrade(ctrl);
         c.downloads.button.connect_clicked(move |_| {
             if let Some(ctrl) = weak.upgrade() {
-                ctrl.borrow_mut().toggle_downloads();
+                Self::dispatch_command(&ctrl, ShellCommand::ToggleDownloads);
             }
         });
     }
@@ -370,6 +371,12 @@ impl AppController {
 
     pub(super) fn open_downloads(&mut self) {
         if !self.downloads.drawer.is_open() {
+            self.toggle_downloads();
+        }
+    }
+
+    pub(super) fn close_downloads(&mut self) {
+        if self.downloads.drawer.is_open() {
             self.toggle_downloads();
         }
     }
