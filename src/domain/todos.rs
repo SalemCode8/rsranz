@@ -39,9 +39,40 @@ pub fn due_text((year, month, day): (i32, i32, i32), hour: i32, minute: i32) -> 
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
 }
 
+/// Where a step up or down leads an open todo: past the first one that is returned and before the
+/// second, or to the end without a second. `None` if it cannot go there.
+pub fn step(todos: &[Todo], id: i64, by: isize) -> Option<(i64, Option<i64>)> {
+    let open: Vec<i64> = todos.iter().filter(|todo| !todo.done).map(|todo| todo.id).collect();
+    let to = open.iter().position(|other| *other == id)?.checked_add_signed(by)?;
+    let passed = *open.get(to)?;
+    let before = if by < 0 { Some(passed) } else { open.get(to + 1).copied() };
+    Some((passed, before))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_passes_one_open_todo_and_stops_at_the_ends() {
+        let todo = |id, done| Todo {
+            id,
+            list_id: 1,
+            title: String::new(),
+            due: None,
+            done,
+            source: None,
+        };
+        let todos = [todo(7, false), todo(3, false), todo(5, false), todo(4, true), todo(6, true)];
+        assert_eq!(step(&todos, 3, -1), Some((7, Some(7))));
+        assert_eq!(step(&todos, 5, -1), Some((3, Some(3))));
+        assert_eq!(step(&todos, 7, 1), Some((3, Some(5))));
+        assert_eq!(step(&todos, 3, 1), Some((5, None)));
+        for (id, by) in [(7, -1), (5, 1), (4, -1), (4, 1), (99, 1)] {
+            assert_eq!(step(&todos, id, by), None, "{id} by {by}");
+        }
+        assert_eq!(step(&[], 7, 1), None);
+    }
 
     #[test]
     fn a_title_is_one_line_without_control_characters() {

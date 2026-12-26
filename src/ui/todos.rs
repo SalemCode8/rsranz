@@ -2,16 +2,21 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::pango;
+use gtk::{gdk, glib, pango};
 
 use crate::domain::todos::{Todo, TodoList, MAX_TITLE};
 use crate::ui::downloads::{set_shown, small_label};
+use crate::ui::drag::{
+    accept_drags, drop_index, end_after_drop, mark_drop, offer_drags, scroll_during_drag,
+    use_as_drag_icon,
+};
 use crate::ui::icons::{build_icon, icon_row_button, Icon};
 use crate::ui::panel::{set_name, tool_button};
 use crate::ui::popover::{attach_popover, close_and_run, popover_heading};
 
 const LISTS_WIDTH: i32 = 260;
 const LISTS_MAX_HEIGHT: i32 = 300;
+const TODO_ITEM: &str = "application/x-switchboard-todo";
 
 #[derive(Clone, Copy)]
 pub enum TodoAction {
@@ -19,6 +24,10 @@ pub enum TodoAction {
     Add,
     SetDone(i64, bool),
     Edit(i64),
+    /// Before another one, or to the end.
+    Place(i64, Option<i64>),
+    /// Up or down by so many places.
+    Step(i64, isize),
     ShowList(i64),
     NewList,
     RenameList,
@@ -28,18 +37,22 @@ pub enum TodoAction {
 
 type OnAction = Rc<dyn Fn(TodoAction)>;
 
+/// The todo that is dragged and the one that it goes before. That is itself until it is dropped.
+type Dragged = Rc<Cell<Option<(i64, Option<i64>)>>>;
+
 struct Row {
     id: i64,
     widget: gtk::Box,
     check: gtk::CheckButton,
     /// What the check button shows when the user has not clicked it.
     is_done: Rc<Cell<bool>>,
+    button: gtk::Button,
     title: gtk::Label,
     due: gtk::Label,
 }
 
 impl Row {
-    fn new(id: i64, on_action: &OnAction) -> Self {
+    fn new(id: i64, dragged: &Dragged, on_action: &OnAction) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         widget.style_context().add_class("panel-row");
 
@@ -66,15 +79,77 @@ impl Row {
         texts.pack_start(&due, false, false, 0);
         let button = gtk::Button::new();
         button.style_context().add_class("panel-row-title");
-        button.set_tooltip_text(Some("Edit this todo"));
         button.add(&texts);
         button.connect_clicked({
             let on_action = Rc::clone(on_action);
             move |_| on_action(TodoAction::Edit(id))
         });
+        button.connect_drag_begin({
+            let (row, dragged) = (widget.downgrade(), Rc::clone(dragged));
+            move |_, context| {
+                if let Some(row) = row.upgrade() {
+                    use_as_drag_icon(&row, context);
+                    row.style_context().add_class("is-dragging");
+                }
+                end_after_drop(context);
+                dragged.set(Some((id, Some(id))));
+            }
+        });
+        // GTK emits this after a drop and after a cancelled drag alike.
+        button.connect_drag_end({
+            let (row, dragged) = (widget.downgrade(), Rc::clone(dragged));
+            let on_action = Rc::clone(on_action);
+            move |_, _| {
+                if let Some(row) = row.upgrade() {
+                    row.style_context().remove_class("is-dragging");
+                }
+                if let Some((id, before)) = dragged.take() {
+                    on_action(TodoAction::Place(id, before));
+                }
+            }
+        });
         widget.pack_start(&button, true, true, 0);
+        widget.connect_key_press_event({
+            let on_action = Rc::clone(on_action);
+            move |_, event| {
+                use gdk::keys::constants as key;
+                let by = match event.keyval() {
+                    key::Up | key::KP_Up => -1,
+                    key::Down | key::KP_Down => 1,
+                    _ => return glib::Propagation::Proceed,
+                };
+                let modifiers = event.state() & gtk::accelerator_get_default_mod_mask();
+                if modifiers != gdk::ModifierType::MOD1_MASK {
+                    return glib::Propagation::Proceed;
+                }
+                on_action(TodoAction::Step(id, by));
+                glib::Propagation::Stop
+            }
+        });
         widget.show_all();
-        Self { id, widget, check, is_done, title, due }
+        Self { id, widget, check, is_done, button, title, due }
+    }
+
+    fn move_to(&self, list: &gtk::Box, has_order: bool) {
+        if self.widget.parent().as_ref() == Some(list.upcast_ref()) {
+            return;
+        }
+        self.take_out();
+        list.pack_start(&self.widget, false, false, 0);
+        if has_order {
+            offer_drags(&self.button, TODO_ITEM);
+            self.button.set_tooltip_text(Some("Edit this todo\nAlt+Up and Alt+Down move it"));
+        } else {
+            self.button.drag_source_unset();
+            self.button.set_tooltip_text(Some("Edit this todo"));
+        }
+    }
+
+    fn take_out(&self) {
+        let list = self.widget.parent().and_then(|list| list.downcast::<gtk::Box>().ok());
+        if let Some(list) = list {
+            list.remove(&self.widget);
+        }
     }
 
     fn show(&self, todo: &Todo) {
@@ -103,12 +178,16 @@ pub struct TodosPage {
     entry: gtk::Entry,
     list_label: gtk::Label,
     empty: gtk::Box,
+    /// The open ones, then the button, then the completed ones.
     todos: gtk::Box,
+    open: gtk::Box,
+    adjustment: gtk::Adjustment,
     done_btn: gtk::Button,
     done_label: gtk::Label,
     done_chevrons: [gtk::Widget; 2],
     notice: gtk::Label,
-    rows: RefCell<Vec<Row>>,
+    rows: Rc<RefCell<Vec<Row>>>,
+    dragged: Dragged,
     on_action: OnAction,
 }
 
@@ -169,6 +248,55 @@ fn fill_lists_popover(
         row.set_sensitive(lists.len() > 1 || !matches!(action, TodoAction::DeleteList));
         add(body, &row, action);
     }
+}
+
+/// `todos` also takes drops below the `open` ones, which it starts with. They go to the end.
+fn accept_todos(
+    todos: &gtk::Box,
+    open: &gtk::Box,
+    adjustment: gtk::Adjustment,
+    rows: &Rc<RefCell<Vec<Row>>>,
+    dragged: &Dragged,
+) {
+    accept_drags(todos, TODO_ITEM);
+    let pointer = Rc::new(Cell::new(None));
+    todos.connect_drag_motion({
+        let (open, dragged, pointer) = (open.clone(), Rc::clone(dragged), Rc::clone(&pointer));
+        move |_, context, _, y, time| {
+            if dragged.get().is_none() {
+                return false;
+            }
+            context.drag_status(gdk::DragAction::MOVE, time);
+            mark_drop(&open, Some(y));
+            let visible_y = f64::from(y) - adjustment.value();
+            if pointer.replace(Some(visible_y)).is_none() {
+                scroll_during_drag(open.clone(), adjustment.clone(), Rc::clone(&pointer));
+            }
+            true
+        }
+    });
+    todos.connect_drag_leave({
+        let open = open.clone();
+        move |_, _, _| {
+            pointer.set(None);
+            mark_drop(&open, None);
+        }
+    });
+    todos.connect_drag_drop({
+        let (open, rows, dragged) = (open.clone(), Rc::clone(rows), Rc::clone(dragged));
+        move |_, context, _, y, time| {
+            let Some((id, _)) = dragged.get() else {
+                return false;
+            };
+            {
+                let rows = rows.borrow();
+                let before = rows.get(drop_index(&open, y)).filter(|row| !row.is_done.get());
+                dragged.set(Some((id, before.map(|row| row.id))));
+            }
+            context.drag_finish(true, false, time);
+            true
+        }
+    });
 }
 
 impl TodosPage {
@@ -250,12 +378,17 @@ impl TodosPage {
             move |_| on_action(TodoAction::ToggleDone)
         });
         let todos = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let open = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        todos.pack_start(&open, false, false, 0);
         todos.pack_start(&done_btn, false, false, 0);
         let scrolled = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         // Scrolls to the row that the keyboard reaches.
-        todos.set_focus_vadjustment(&scrolled.vadjustment());
+        let adjustment = scrolled.vadjustment();
+        todos.set_focus_vadjustment(&adjustment);
         scrolled.add(&todos);
+        let (rows, dragged) = (Rc::default(), Rc::default());
+        accept_todos(&todos, &open, adjustment.clone(), &rows, &dragged);
         root.pack_start(&scrolled, true, true, 0);
 
         root.show_all();
@@ -271,12 +404,28 @@ impl TodosPage {
             list_label,
             empty,
             todos,
+            open,
+            adjustment,
             done_btn,
             done_label,
             done_chevrons,
             notice,
-            rows: RefCell::default(),
+            rows,
+            dragged,
             on_action,
+        }
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragged.get().is_some()
+    }
+
+    /// Scrolls to the place that a row has now.
+    pub fn scroll_to(&self, id: i64) {
+        let rows = self.rows.borrow();
+        if let Some(row) = rows.iter().find(|row| row.id == id) {
+            let area = row.widget.allocation();
+            self.adjustment.clamp_page(area.y().into(), (area.y() + area.height()).into());
         }
     }
 
@@ -320,22 +469,20 @@ impl TodosPage {
         self.empty.set_visible(todos.is_empty());
 
         let focused = self.focused_row();
+        let focused_id = focused.map(|at| self.rows.borrow()[at].id);
         let mut before = self.rows.take();
         let mut rows = Vec::new();
         for todo in todos.iter().filter(|todo| show_done || !todo.done) {
             let row = match before.iter().position(|row| row.id == todo.id) {
                 Some(at) => before.remove(at),
-                None => {
-                    let row = Row::new(todo.id, &self.on_action);
-                    self.todos.pack_start(&row.widget, false, false, 0);
-                    row
-                }
+                None => Row::new(todo.id, &self.dragged, &self.on_action),
             };
+            row.move_to(if todo.done { &self.todos } else { &self.open }, !todo.done);
             row.show(todo);
             rows.push(row);
         }
         for gone in before {
-            self.todos.remove(&gone.widget);
+            gone.take_out();
         }
 
         let open = todos.iter().filter(|todo| !todo.done).count();
@@ -346,23 +493,29 @@ impl TodosPage {
             set_shown(chevron, shown);
         }
         let (first, last) = rows.split_at(open);
-        let widgets = first.iter().map(|row| row.widget.upcast_ref::<gtk::Widget>());
-        let widgets = widgets.chain([self.done_btn.upcast_ref()]);
-        let widgets = widgets.chain(last.iter().map(|row| row.widget.upcast_ref()));
-        for (position, widget) in (0..).zip(widgets) {
-            self.todos.reorder_child(widget, position);
+        for (position, row) in (0..).zip(first) {
+            self.open.reorder_child(&row.widget, position);
+        }
+        for (position, row) in (2..).zip(last) {
+            self.todos.reorder_child(&row.widget, position);
         }
         self.rows.replace(rows);
 
         if focused.is_some() && self.focused_row().is_none() {
             let next = {
                 let rows = self.rows.borrow();
-                let next = focused.and_then(|at| rows.get(at)).or(rows.last());
-                next.map(|row| row.check.clone())
+                let same = rows.iter().find(|row| Some(row.id) == focused_id);
+                let next = same.or(focused.and_then(|at| rows.get(at))).or(rows.last());
+                next.map(|row| (row.check.clone(), same.is_some()))
             };
-            match next {
-                Some(check) => check.grab_focus(),
-                None => self.entry.grab_focus(),
+            let Some((check, is_same)) = next else {
+                return self.entry.grab_focus();
+            };
+            let place = self.adjustment.value();
+            check.grab_focus();
+            if is_same {
+                // It changed its list and has no place there yet that could be scrolled to.
+                self.adjustment.set_value(place);
             }
         }
     }

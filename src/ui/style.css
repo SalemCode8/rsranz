@@ -593,6 +593,7 @@ window {
 }
 
 .panel-row {
+  background-color: #e6ecf3;
   border-bottom: 1px solid #c6d0dd;
   padding: 4px 12px;
 }
@@ -1401,6 +1402,10 @@ window.theme-dark,
 .theme-dark .side-panel {
   background-color: #181e29;
   border-left: 1px solid #2b3445;
+}
+
+.theme-dark .panel-row {
+  background-color: #181e29;
 }
 
 .theme-dark .downloads-top,

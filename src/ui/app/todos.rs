@@ -8,7 +8,7 @@ use gtk::{gio, glib};
 
 use super::AppController;
 use crate::database::{Database, DatabaseError, Recovered};
-use crate::domain::todos::{clean_title, due_text};
+use crate::domain::todos::{clean_title, due_text, step};
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
 use crate::ui::todos::TodoAction;
 
@@ -73,6 +73,9 @@ impl AppController {
 
     pub(super) fn show_todos(ctrl: &Rc<RefCell<Self>>) {
         let page = Rc::clone(&ctrl.borrow().todos);
+        if page.is_dragging() {
+            return; // The action at its end shows them.
+        }
         page.turn_on();
         let (show_done, read) = {
             let mut c = ctrl.borrow_mut();
@@ -126,6 +129,16 @@ impl AppController {
                 ctrl.borrow_mut().with_database(|database| database.set_done(id, done, &now))?;
             }
             TodoAction::Edit(id) => return Self::edit_todo(ctrl, id),
+            TodoAction::Place(id, before) => {
+                ctrl.borrow_mut().with_database(|database| database.place_todo(id, before))?;
+            }
+            TodoAction::Step(id, by) => {
+                let todos = ctrl.borrow_mut().with_database(|database| database.todos(shown))?;
+                if let Some((passed, before)) = step(&todos, id, by) {
+                    ctrl.borrow_mut().with_database(|database| database.place_todo(id, before))?;
+                    page.scroll_to(passed);
+                }
+            }
             TodoAction::ShowList(id) => page.list.set(id),
             TodoAction::NewList => Self::name_list(ctrl, None),
             TodoAction::RenameList | TodoAction::DeleteList => {

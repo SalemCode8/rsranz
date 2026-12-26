@@ -124,6 +124,31 @@ impl Database {
         Ok(())
     }
 
+    /// Puts a todo before another one of its list, or at the end without one.
+    pub fn place_todo(&self, id: i64, before: Option<i64>) -> Result<()> {
+        if before == Some(id) {
+            return Ok(());
+        }
+        let Some(todo) = self.todo(id)? else {
+            return Ok(());
+        };
+        let place = match before {
+            Some(_) => "SELECT max(position) FROM todos WHERE list_id = ?1 AND id = ?2",
+            None => "SELECT max(position) + 1 FROM todos WHERE list_id = ?1 AND ?2 IS NULL",
+        };
+        let place: Option<i64> =
+            self.connection.query_row(place, (todo.list_id, before), |row| row.get(0))?;
+        let Some(place) = place else {
+            return Ok(());
+        };
+        self.connection.execute(
+            "UPDATE todos SET position = CASE id WHEN ?1 THEN ?3 ELSE position + 1 END
+             WHERE list_id = ?2 AND (id = ?1 OR position >= ?3)",
+            (id, todo.list_id, place),
+        )?;
+        Ok(())
+    }
+
     pub fn delete_todo(&self, id: i64) -> Result<()> {
         self.connection.execute("DELETE FROM todos WHERE id = ?1", [id])?;
         Ok(())
@@ -248,6 +273,62 @@ mod tests {
 
         database.set_done(ids[0], false, NOW).unwrap();
         assert_eq!(titles(&database, list), ["a", "c", "d", "b"]);
+    }
+
+    #[test]
+    fn a_todo_goes_before_another_one_or_to_the_end() {
+        let (_scratch, database) = database();
+        let list = database.lists().unwrap()[0].id;
+        let [a, b, c, d] =
+            ["a", "b", "c", "d"].map(|title| database.add_todo(list, title, None).unwrap());
+        for (id, before, expected) in [
+            (d, Some(b), ["a", "d", "b", "c"]),
+            (a, Some(c), ["d", "b", "a", "c"]),
+            (c, Some(d), ["c", "d", "b", "a"]),
+            (c, None, ["d", "b", "a", "c"]),
+            (c, None, ["d", "b", "a", "c"]),
+            (b, Some(b), ["d", "b", "a", "c"]),
+            (b, Some(a), ["d", "b", "a", "c"]),
+        ] {
+            database.place_todo(id, before).unwrap();
+            assert_eq!(titles(&database, list), expected, "{id} before {before:?}");
+        }
+        database.add_todo(list, "e", None).unwrap();
+        assert_eq!(titles(&database, list), ["d", "b", "a", "c", "e"]);
+    }
+
+    #[test]
+    fn a_todo_can_be_moved_past_completed_ones() {
+        let (_scratch, database) = database();
+        let list = database.lists().unwrap()[0].id;
+        let [a, b, c, d] =
+            ["a", "b", "c", "d"].map(|title| database.add_todo(list, title, None).unwrap());
+        for id in [b, d] {
+            database.set_done(id, true, NOW).unwrap();
+        }
+        database.place_todo(c, Some(a)).unwrap();
+        assert_eq!(titles(&database, list)[..2], ["c", "a"]);
+        database.place_todo(c, None).unwrap();
+        assert_eq!(titles(&database, list)[..2], ["a", "c"]);
+        for id in [b, d] {
+            database.set_done(id, false, NOW).unwrap();
+        }
+        assert_eq!(titles(&database, list), ["a", "b", "d", "c"]);
+    }
+
+    #[test]
+    fn a_todo_stays_where_it_is_if_its_place_is_not_in_its_list() {
+        let (_scratch, database) = database();
+        let (home, work) = (database.lists().unwrap()[0].id, database.add_list("Work").unwrap());
+        let [a, b, c] = ["a", "b", "c"].map(|title| database.add_todo(home, title, None).unwrap());
+        let [d, _] = ["d", "e"].map(|title| database.add_todo(work, title, None).unwrap());
+        for (id, before) in [(99, Some(a)), (99, None), (a, Some(99)), (c, Some(d)), (d, Some(a))] {
+            database.place_todo(id, before).unwrap();
+        }
+        database.place_todo(b, Some(a)).unwrap();
+        database.place_todo(b, None).unwrap();
+        assert_eq!(titles(&database, home), ["a", "c", "b"]);
+        assert_eq!(titles(&database, work), ["d", "e"]);
     }
 
     #[test]
