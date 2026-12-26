@@ -239,7 +239,8 @@ pub fn open_magic_bar(
             if idx < 0 {
                 return;
             }
-            let item = items_ref.borrow().get(idx as usize).cloned();
+            // The bar closes later, and a second Enter must not run the item again.
+            let item = items_ref.take().into_iter().nth(idx as usize);
             if let Some(chosen) = item {
                 if let Some(w) = win_weak.upgrade() {
                     w.close();
@@ -263,12 +264,18 @@ pub fn open_magic_bar(
         let items_ref = Rc::clone(&items_ref);
         let activate_selected = activate_selected.clone();
         let win_weak = win.downgrade();
-        entry.connect_key_press_event(move |_e, event| {
+        entry.connect_key_press_event(move |entry, event| {
+            use gdk::keys::constants as keys;
             let key = event.keyval();
             if key == gdk::keys::constants::Escape {
                 if let Some(w) = win_weak.upgrade() {
                     w.close();
                 }
+                return glib::Propagation::Stop;
+            }
+            // They first belong to a character that is still being composed.
+            let is_shared = [keys::Return, keys::KP_Enter, keys::Up, keys::Down].contains(&key);
+            if is_shared && entry.im_context_filter_keypress(event) {
                 return glib::Propagation::Stop;
             }
             if key == gdk::keys::constants::Return || key == gdk::keys::constants::KP_Enter {

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quiet::QuietChoice;
-use super::todos::{clean_title, Todo};
+use super::todos::{clean_title, Todo, MAX_TITLE};
 use super::types::{
     hostname_of, normalize_service_url, AppState, BadgeCounts, PanelPage, ServiceRuntime, ThemeMode,
 };
@@ -273,6 +273,9 @@ fn build_add_todo_items(library: &Library, text: &str) -> Vec<MagicBarItem> {
     let Some(text) = clean_title(text) else {
         return Vec::new();
     };
+    // A text that was cut has one more, which stands for the rest.
+    let is_cut = text.chars().count() > MAX_TITLE;
+    let note = is_cut.then(|| format!("Only {MAX_TITLE} characters are saved"));
     let item = |title: String, linked: bool| MagicBarItem {
         id: format!("act:add-todo:{linked}"),
         group: MagicBarGroup::Todos,
@@ -283,7 +286,7 @@ fn build_add_todo_items(library: &Library, text: &str) -> Vec<MagicBarItem> {
         dot_color: None,
         monogram: None,
         shortcut: None,
-        status_tag: None,
+        status_tag: note.clone(),
         action: MagicBarAction::AddTodo { title: text.clone(), linked },
     };
     let page = library.page.as_ref();
@@ -1029,7 +1032,11 @@ pub fn build_magic_bar_items(
         }
     }
 
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    // "add" and Enter goes on to add a service.
+    let is_later = |item: &MagicBarItem| item.action == MagicBarAction::WriteTodo;
+    scored.sort_by(|(a_score, a), (b_score, b)| {
+        (b_score, is_later(a), &a.title).cmp(&(a_score, is_later(b), &b.title))
+    });
     let mut items: Vec<MagicBarItem> = scored.into_iter().map(|(_, item)| item).collect();
     items.truncate(MAX_ITEMS);
 
@@ -1131,6 +1138,20 @@ mod tests {
     }
 
     #[test]
+    fn a_text_that_is_too_long_for_a_todo_says_so() {
+        let tags = |length: usize| {
+            let query = format!("+{}", "w".repeat(length));
+            let library = library(&[], Some("Slack"));
+            let state = AppState::initial_with_id(seq_id());
+            let res = build_magic_bar_items(&state, &HashMap::new(), &[], &library, &query);
+            res.items.into_iter().map(|item| item.status_tag).collect::<Vec<_>>()
+        };
+        assert_eq!(tags(500), [None, None]);
+        let note = Some("Only 500 characters are saved".to_string());
+        assert_eq!(tags(501), [note.clone(), note]);
+    }
+
+    #[test]
     fn a_plus_alone_offers_nothing_that_enter_could_run() {
         let state = AppState::initial_with_id(seq_id());
         let library = library(&["Call Ann"], Some("Slack"));
@@ -1154,6 +1175,19 @@ mod tests {
         for query in ["add a todo", ">todo", "new task", ">"] {
             let found = actions(&state, &library, &[], query);
             assert!(found.contains(&MagicBarAction::WriteTodo), "{query}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn adding_a_service_comes_before_adding_a_todo() {
+        let state = AppState::initial_with_id(seq_id());
+        let first = |query: &str| build(&state, &HashMap::new(), &[], query).items.remove(0).action;
+        let add_service = MagicBarAction::OpenAddService { prefill_url: None, prefill_name: None };
+        for query in ["a", "ad", "add", "add ", "cr", "create", "dd", ">add", ">create"] {
+            assert_eq!(first(query), add_service, "{query}");
+        }
+        for query in ["add a", "add a todo", "new task"] {
+            assert_eq!(first(query), MagicBarAction::WriteTodo, "{query}");
         }
     }
 
