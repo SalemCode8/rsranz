@@ -90,32 +90,49 @@ async fn call_desktop(
         .await
 }
 
-/// Returns the id that the desktop gave.
+/// Whether the desktop says that it reads tags. Fails if nothing can show a notification.
+pub(super) async fn reads_tags(bus: &gio::DBusConnection) -> Result<bool, glib::Error> {
+    let capabilities = call_desktop(bus, "GetCapabilities", None).await?;
+    let capabilities: Vec<String> =
+        capabilities.try_child_value(0).and_then(|list| list.get()).unwrap_or_default();
+    Ok(capabilities.iter().any(|name| name == "body-markup"))
+}
+
+/// Returns the id that the desktop gave. `replaces` is the id of an older notification or 0, and
+/// `expires_ms` is 0 for one that stays until it is closed, or -1 to let the desktop decide.
+pub(super) async fn notify(
+    bus: &gio::DBusConnection,
+    replaces: u32,
+    title: &str,
+    text: String,
+    silent: bool,
+    expires_ms: i32,
+) -> Result<u32, glib::Error> {
+    let hints = HashMap::from([
+        ("desktop-entry", "switchboard-native".to_variant()),
+        ("suppress-sound", silent.to_variant()),
+    ]);
+    let args = (
+        "Switchboard",
+        replaces,
+        "switchboard-native",
+        title,
+        text,
+        vec!["default", "Open"],
+        hints,
+        expires_ms,
+    );
+    let reply = call_desktop(bus, "Notify", Some(&args.to_variant())).await?;
+    Ok(reply.try_child_value(0).and_then(|id| id.get()).unwrap_or_default())
+}
+
 async fn show_on_desktop(
     bus: &gio::DBusConnection,
     message: &Message,
 ) -> Result<u32, glib::Error> {
-    let capabilities = call_desktop(bus, "GetCapabilities", None).await?;
-    let capabilities: Vec<String> =
-        capabilities.try_child_value(0).and_then(|list| list.get()).unwrap_or_default();
-    let markup = capabilities.iter().any(|name| name == "body-markup");
-    let hints = HashMap::from([
-        ("desktop-entry", "switchboard-native".to_variant()),
-        ("suppress-sound", message.silent.to_variant()),
-    ]);
-    let args = (
-        "Switchboard",
-        message.replaces,
-        "switchboard-native",
-        // Only the service name: a page could make its own title look like another service.
-        message.service_name.as_str(),
-        page_text(&message.title, &message.body, markup),
-        vec!["default", "Open"],
-        hints,
-        -1i32,
-    );
-    let reply = call_desktop(bus, "Notify", Some(&args.to_variant())).await?;
-    Ok(reply.try_child_value(0).and_then(|id| id.get()).unwrap_or_default())
+    let text = page_text(&message.title, &message.body, reads_tags(bus).await?);
+    // Only the service name: a page could make its own title look like another service.
+    notify(bus, message.replaces, &message.service_name, text, message.silent, -1).await
 }
 
 fn withdraw(bus: &gio::DBusConnection, id: u32) {
@@ -172,7 +189,9 @@ impl AppController {
             gio::DBusSignalFlags::NONE,
             move |_, _, _, _, _, _| {
                 if let Some(ctrl) = weak.upgrade() {
-                    for slot in ctrl.borrow_mut().notifications.values_mut() {
+                    let mut c = ctrl.borrow_mut();
+                    c.reminders.clear();
+                    for slot in c.notifications.values_mut() {
                         slot.id = 0;
                     }
                 }
@@ -340,20 +359,23 @@ impl AppController {
     }
 
     fn notification_clicked(ctrl: &Rc<RefCell<Self>>, id: u32) {
-        let (clicked, bus) = {
+        let (todo, clicked, bus) = {
             let c = ctrl.borrow();
             let slot = c.notifications.iter().find(|(_, slot)| slot.id == id);
             let clicked = slot.map(|(service_id, slot)| (service_id.clone(), slot.shown.clone()));
-            (clicked, c.session_bus())
+            (c.reminders.get(&id).copied(), clicked, c.session_bus())
         };
-        let Some((service_id, source)) = clicked else {
+        if let Some(todo) = todo {
+            Self::show_todo(ctrl, todo);
+        } else if let Some((service_id, source)) = clicked {
+            Self::open_service(ctrl, &service_id);
+            // Pages call focus() for this, but they cannot take the keyboard themselves.
+            Self::focus_stage(ctrl);
+            if let Some(source) = source.upgrade() {
+                source.clicked();
+            }
+        } else {
             return;
-        };
-        Self::open_service(ctrl, &service_id);
-        // Pages call focus() for this, but they cannot take the keyboard themselves.
-        Self::focus_stage(ctrl);
-        if let Some(source) = source.upgrade() {
-            source.clicked();
         }
         // Some desktops keep it on screen after a click.
         if let Some(bus) = bus {
@@ -364,6 +386,7 @@ impl AppController {
     fn notification_dismissed(ctrl: &Rc<RefCell<Self>>, id: u32) {
         let source = {
             let mut c = ctrl.borrow_mut();
+            c.reminders.remove(&id);
             let slot = c.notifications.values_mut().find(|slot| slot.id == id);
             slot.and_then(|slot| {
                 slot.id = 0;

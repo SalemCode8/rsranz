@@ -121,7 +121,7 @@ impl AppController {
         Self::refresh_panel(ctrl);
     }
 
-    fn refresh_panel(ctrl: &Rc<RefCell<Self>>) {
+    pub(super) fn refresh_panel(ctrl: &Rc<RefCell<Self>>) {
         let panel = Rc::clone(&ctrl.borrow().panel);
         set_class(&panel.button, "is-active", panel.is_open());
         if panel.is_open() {

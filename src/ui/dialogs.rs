@@ -19,6 +19,7 @@ use crate::ui::favicon::{
 };
 use crate::ui::icons::{build_icon, workspace_icon};
 use crate::ui::panel::set_name;
+use crate::ui::todos::due_time;
 use crate::ui::webviews::accepts_user_agent;
 
 const URL_PLACEHOLDER: &str = "app.slack.com/client";
@@ -294,11 +295,7 @@ pub fn open_todo_dialog(
     };
     let tomorrow = now.add_days(1).unwrap_or_else(|_| now.clone());
     let in_an_hour = now.add_hours(1).unwrap_or_else(|_| now.clone());
-    // Any time zone will do, but in this one every time of the day exists.
-    let due = todo.due.as_ref().and_then(|due| {
-        let due = format!("{}:00", due.replace(' ', "T"));
-        glib::DateTime::from_iso8601(&due, Some(&glib::TimeZone::utc())).ok()
-    });
+    let due = todo.due.as_deref().and_then(due_time);
     is_due.set_active(due.is_some());
     match due {
         Some(due) => set_time(&due, due.hour(), due.minute()),

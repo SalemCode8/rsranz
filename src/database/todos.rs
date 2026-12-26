@@ -8,6 +8,9 @@ type Result<T> = std::result::Result<T, DatabaseError>;
 const COLUMNS: &str =
     "id, list_id, title, due, done_at IS NOT NULL, source_service, source_url";
 
+/// What `Todo::is_overdue` says.
+const OVERDUE: &str = "done_at IS NULL AND due <= ?1";
+
 fn read_todo(row: &Row) -> rusqlite::Result<Todo> {
     let service_id = text(row, 5)?;
     Ok(Todo {
@@ -153,12 +156,39 @@ impl Database {
         self.connection.execute("DELETE FROM todos WHERE id = ?1", [id])?;
         Ok(())
     }
+
+    /// In all lists.
+    pub fn overdue_count(&self, now: &str) -> Result<i64> {
+        let sql = format!("SELECT count(*) FROM todos WHERE {OVERDUE}");
+        Ok(self.connection.query_row(&sql, [now], |row| row.get(0))?)
+    }
+
+    /// Whether `claim_due` would find something.
+    pub fn has_due(&self, now: &str) -> Result<bool> {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM todos WHERE reminded = 0 AND {OVERDUE})");
+        Ok(self.connection.query_row(&sql, [now], |row| row.get(0))?)
+    }
+
+    /// The todos whose reminder has to come now, with the oldest first. It returns each one only
+    /// once, whatever happens to the reminder.
+    pub fn claim_due(&self, now: &str) -> Result<Vec<Todo>> {
+        let mut query = self.connection.prepare(&format!(
+            "UPDATE todos SET reminded = 1 WHERE reminded = 0 AND {OVERDUE} RETURNING {COLUMNS}"
+        ))?;
+        let claimed = query.query_map([now], read_todo)?;
+        let mut claimed = claimed.collect::<rusqlite::Result<Vec<_>>>()?;
+        claimed.sort_by(|a, b| (&a.due, a.id).cmp(&(&b.due, b.id)));
+        Ok(claimed)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use gtk::glib;
+
     use super::super::tests::{open, Scratch};
     use super::*;
+    use crate::domain::todos::due_text;
 
     const NOW: &str = "2026-12-26 12:00";
     const PAST: &str = "2026-12-26 12:00";
@@ -403,5 +433,106 @@ mod tests {
             database.set_done(id, false, NOW).unwrap();
             assert_eq!(reminded(&database, id), silent, "{due:?}");
         }
+    }
+
+    /// A due todo, whose reminder is still to come.
+    fn add_due(database: &Database, title: &str, due: Option<&str>) -> i64 {
+        let list = database.lists().unwrap()[0].id;
+        let id = database.add_todo(list, title, None).unwrap();
+        set_due(database, id, due);
+        set_reminded(database, id, false);
+        id
+    }
+
+    #[test]
+    fn a_due_todo_is_claimed_once_and_the_oldest_comes_first() {
+        let (_scratch, database) = database();
+        assert!(!database.has_due(NOW).unwrap());
+        assert_eq!(database.claim_due(NOW).unwrap(), []);
+        let work = database.add_list("Work").unwrap();
+        let on_time = add_due(&database, "a", Some(NOW));
+        let old = add_due(&database, "b\0", Some("2025-01-01 09:00"));
+        let todo = database.todo(old).unwrap().unwrap();
+        database.update_todo(&Todo { list_id: work, ..todo }, NOW).unwrap();
+        let same_time = add_due(&database, "c", Some(NOW));
+        assert!(database.has_due(NOW).unwrap());
+        let claimed = database.claim_due(NOW).unwrap();
+        let shown: Vec<_> = claimed.iter().map(|todo| (todo.id, todo.title.as_str())).collect();
+        assert_eq!(shown, [(old, "b"), (on_time, "a"), (same_time, "c")]);
+        assert_eq!(claimed[0], database.todo(old).unwrap().unwrap());
+        assert!(!database.has_due("2030-01-01 00:00").unwrap());
+        assert_eq!(database.claim_due("2030-01-01 00:00").unwrap(), []);
+    }
+
+    #[test]
+    fn completed_future_and_undated_todos_are_never_claimed() {
+        let (_scratch, database) = database();
+        add_due(&database, "undated", None);
+        let future = add_due(&database, "future", Some(FUTURE));
+        let done = add_due(&database, "done", Some(NOW));
+        database.set_done(done, true, NOW).unwrap();
+        assert!(!database.has_due(NOW).unwrap());
+        assert_eq!(database.claim_due(NOW).unwrap(), []);
+        assert!(database.has_due(FUTURE).unwrap());
+        let claimed = database.claim_due(FUTURE).unwrap();
+        assert_eq!(claimed.iter().map(|todo| todo.id).collect::<Vec<_>>(), [future]);
+    }
+
+    #[test]
+    fn overdue_todos_are_counted_in_all_lists_until_they_are_done() {
+        let (_scratch, database) = database();
+        assert_eq!(database.overdue_count(NOW).unwrap(), 0);
+        let work = database.add_list("Work").unwrap();
+        let first = add_due(&database, "a", Some(NOW));
+        let second = add_due(&database, "b", Some("2025-01-01 09:00"));
+        let todo = database.todo(second).unwrap().unwrap();
+        database.update_todo(&Todo { list_id: work, ..todo }, NOW).unwrap();
+        add_due(&database, "c", Some(FUTURE));
+        add_due(&database, "d", None);
+        assert_eq!(database.overdue_count(NOW).unwrap(), 2);
+        database.claim_due(NOW).unwrap();
+        assert_eq!(database.overdue_count(NOW).unwrap(), 2);
+        assert_eq!(database.overdue_count(FUTURE).unwrap(), 3);
+        database.set_done(first, true, NOW).unwrap();
+        assert_eq!(database.overdue_count(NOW).unwrap(), 1);
+    }
+
+    /// Looks every minute from 23:00 to 04:00 on the clock of Berlin, and returns which todo was
+    /// claimed when.
+    fn claims_of_a_night(day: (i32, i32), dues: &[&str]) -> Vec<(String, String)> {
+        let (_scratch, database) = database();
+        for due in dues {
+            add_due(&database, due, Some(due));
+        }
+        let berlin = glib::TimeZone::from_identifier(Some("Europe/Berlin")).unwrap();
+        let midnight = glib::DateTime::new(&berlin, 2026, day.0, day.1, 0, 0, 0.0).unwrap();
+        let mut claims = Vec::new();
+        for minute in -60..300 {
+            let time = midnight.add_minutes(minute).unwrap();
+            let now = due_text(time.ymd(), time.hour(), time.minute());
+            let is_due = database.has_due(&now).unwrap();
+            let claimed = database.claim_due(&now).unwrap();
+            assert_eq!(is_due, !claimed.is_empty(), "{now}");
+            let at = time.format("%H:%M %z").unwrap();
+            claims.extend(claimed.into_iter().map(|todo| (todo.title, at.to_string())));
+        }
+        claims
+    }
+
+    #[test]
+    fn a_reminder_comes_once_in_the_nights_in_which_the_clock_changes() {
+        let spring = ["2026-03-29 01:59", "2026-03-29 02:30", "2026-03-29 03:00"];
+        let claims = claims_of_a_night((3, 29), &spring);
+        let at = ["01:59 +0100", "03:00 +0200", "03:00 +0200"];
+        let expected: Vec<_> =
+            spring.iter().zip(at).map(|(due, at)| (due.to_string(), at.to_string())).collect();
+        assert_eq!(claims, expected);
+
+        let autumn = ["2026-10-25 01:59", "2026-10-25 02:30", "2026-10-25 03:00"];
+        let claims = claims_of_a_night((10, 25), &autumn);
+        let at = ["01:59 +0200", "02:30 +0200", "03:00 +0100"];
+        let expected: Vec<_> =
+            autumn.iter().zip(at).map(|(due, at)| (due.to_string(), at.to_string())).collect();
+        assert_eq!(claims, expected);
     }
 }

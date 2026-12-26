@@ -638,6 +638,10 @@ window {
   text-decoration-line: line-through;
 }
 
+.panel-row.is-overdue label:last-child {
+  color: #b91c1c;
+}
+
 /* Questions of a page, over the page that asks */
 .permission-bar {
   background-color: #ffffff;
@@ -1454,6 +1458,10 @@ window.theme-dark,
 
 .theme-dark .panel-row.is-done label {
   color: #94a3b8;
+}
+
+.theme-dark .panel-row.is-overdue label:last-child {
+  color: #fca5a5;
 }
 
 .theme-dark .permission-bar {

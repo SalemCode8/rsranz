@@ -19,6 +19,27 @@ const LISTS_WIDTH: i32 = 260;
 const LISTS_MAX_HEIGHT: i32 = 300;
 const TODO_ITEM: &str = "application/x-switchboard-todo";
 
+/// The time that a due date names. Any time zone will do, but in this one every time of the day
+/// exists.
+pub fn due_time(due: &str) -> Option<glib::DateTime> {
+    let due = format!("{}:00", due.replace(' ', "T"));
+    glib::DateTime::from_iso8601(&due, Some(&glib::TimeZone::utc())).ok()
+}
+
+/// A due date as seen from `now`, which has the same form.
+fn due_label(due: &str, now: &str) -> String {
+    let (Some(time), Some(now)) = (due_time(due), due_time(now)) else {
+        return due.to_string();
+    };
+    let day = match now.add_days(1) {
+        _ if time.ymd() == now.ymd() => "Today",
+        Ok(tomorrow) if time.ymd() == tomorrow.ymd() => "Tomorrow",
+        _ if time.year() == now.year() => "%-d %B",
+        _ => "%-d %B %Y",
+    };
+    time.format(&format!("{day} %H:%M")).map_or(due.to_string(), String::from)
+}
+
 #[derive(Clone, Copy)]
 pub enum TodoAction {
     /// What the entry holds.
@@ -191,21 +212,30 @@ impl Row {
         }
     }
 
-    fn show(&self, todo: &Todo) {
+    /// `now` has the form of a due date.
+    fn show(&self, todo: &Todo, now: &str) {
         self.is_done.set(todo.done);
         self.check.set_active(todo.done);
         set_name(&self.check, &todo.title);
-        let due = todo.due.as_ref().map(|due| format!(", due {due}")).unwrap_or_default();
-        set_name(&self.button, &format!("{}{due}", todo.title));
+        let is_overdue = todo.is_overdue(now);
+        let due = todo.due.as_deref().map(|due| due_label(due, now));
+        let mut due = due.unwrap_or_default();
+        if is_overdue {
+            due += ", overdue";
+        }
+        let named_due = if due.is_empty() { String::new() } else { format!(", due {due}") };
+        set_name(&self.button, &format!("{}{named_due}", todo.title));
         self.title.set_text(&todo.title);
         let context = self.widget.style_context();
-        if todo.done {
-            context.add_class("is-done");
-        } else {
-            context.remove_class("is-done");
+        for (class, is_on) in [("is-done", todo.done), ("is-overdue", is_overdue)] {
+            if is_on {
+                context.add_class(class);
+            } else {
+                context.remove_class(class);
+            }
         }
-        self.due.set_text(todo.due.as_deref().unwrap_or_default());
-        self.due.set_visible(todo.due.is_some());
+        self.due.set_text(&due);
+        self.due.set_visible(!due.is_empty());
     }
 }
 
@@ -474,6 +504,26 @@ impl TodosPage {
         }
     }
 
+    /// Gives the keyboard to a todo. Nothing happens if it is not on screen.
+    pub fn go_to(self: &Rc<Self>, id: i64) {
+        let button = self.rows.borrow().iter().find(|row| row.id == id).map(|row| row.button.clone());
+        let Some(button) = button else {
+            return;
+        };
+        button.grab_focus();
+        // A new row gets its place at the end of the next frame.
+        let (page, is_placed) = (Rc::downgrade(self), Cell::new(false));
+        self.root.add_tick_callback(move |_, _| {
+            if !is_placed.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(page) = page.upgrade() {
+                page.scroll_to(id);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     pub fn typed(&self) -> String {
         self.entry.text().into()
     }
@@ -500,14 +550,15 @@ impl TodosPage {
 
     /// Without the file with the todos there is only the reason.
     pub fn turn_off(&self, reason: &str) {
-        self.show(Vec::new(), &[], false);
+        self.show(Vec::new(), &[], false, "");
         self.empty.hide();
         self.bar.set_sensitive(false);
         self.say(Some(reason));
     }
 
     /// Keeps the rows that stay, so that the focus and the place in the list are not lost.
-    pub fn show(&self, lists: Vec<TodoList>, todos: &[Todo], show_done: bool) {
+    /// The dates are shown as seen from `now`, which has the form of a due date.
+    pub fn show(&self, lists: Vec<TodoList>, todos: &[Todo], show_done: bool, now: &str) {
         let shown = lists.iter().find(|list| list.id == self.list.get());
         self.list_label.set_text(shown.map_or("", |list| &list.name));
         self.lists.replace(lists);
@@ -525,7 +576,7 @@ impl TodosPage {
             };
             have_moved |= row.is_done.get() != todo.done;
             row.move_to(if todo.done { &self.todos } else { &self.open }, !todo.done);
-            row.show(todo);
+            row.show(todo, now);
             rows.push(row);
         }
         have_moved |= !before.is_empty();
@@ -577,5 +628,28 @@ impl TodosPage {
         let window = self.root.toplevel()?.downcast::<gtk::Window>().ok()?;
         let focused = window.focused_widget()?;
         self.rows.borrow().iter().position(|row| focused.is_ancestor(&row.widget))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_due_date_is_shown_as_seen_from_today() {
+        let now = "2026-12-30 23:59";
+        for (due, label) in [
+            ("2026-12-30 00:05", "Today 00:05"),
+            ("2026-12-31 09:00", "Tomorrow 09:00"),
+            ("2026-12-29 17:30", "29 December 17:30"),
+            ("2026-02-01 08:00", "1 February 08:00"),
+            ("2027-01-01 09:00", "1 January 2027 09:00"),
+            ("2025-12-30 09:00", "30 December 2025 09:00"),
+            ("soon", "soon"),
+        ] {
+            assert_eq!(due_label(due, now), label);
+        }
+        assert_eq!(due_label("2027-01-01 00:00", "2026-12-31 12:00"), "Tomorrow 00:00");
+        assert_eq!(due_label("2026-12-31 09:00", ""), "2026-12-31 09:00");
     }
 }

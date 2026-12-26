@@ -18,7 +18,7 @@ mod todos;
 mod tray;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -104,10 +104,14 @@ pub struct AppController {
     seen_geometry: Option<WindowGeometry>,
     loading_in_background: bool,
     notifications: notifications::Slots,
+    /// The desktop notifications about todos, each with the first todo that it names.
+    reminders: HashMap<u32, i64>,
     watching_quiet_end: bool,
     downloads: downloads::Downloads,
     panel: Rc<SidePanel>,
     todos: Rc<TodosPage>,
+    /// The number of overdue todos on the button of the panel, and the day when it was put there.
+    overdue: Option<(String, i64)>,
     /// Opened when it is needed first.
     database: Option<Database>,
 }
@@ -453,10 +457,12 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         seen_geometry: None,
         loading_in_background: false,
         notifications: Default::default(),
+        reminders: HashMap::new(),
         watching_quiet_end: false,
         downloads,
         panel,
         todos,
+        overdue: None,
         database: None,
     }));
 
@@ -582,6 +588,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     AppController::start_notifications(&controller);
     AppController::start_downloads(&controller);
     AppController::start_panel(&controller);
+    AppController::start_reminders(&controller);
     controller.borrow_mut().follow_linked_apps();
     controller.borrow_mut().render_all();
     AppController::start_tray(&controller);

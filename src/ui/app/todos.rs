@@ -1,18 +1,23 @@
 use std::cell::RefCell;
 use std::io::Write;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::UNIX_EPOCH;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 
+use super::notifications::{notify, reads_tags};
+use super::quiet::unix_now;
 use super::AppController;
 use crate::database::{Database, DatabaseError, Recovered};
-use crate::domain::todos::{clean_title, due_text, step};
+use crate::domain::todos::{clean_title, due_text, reminder_text, step};
+use crate::domain::types::PanelPage;
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
 use crate::ui::todos::TodoAction;
 
 const COPY_CHECK_SECONDS: u32 = 60 * 60;
+/// A timer for the exact time would run late after the computer slept.
+const REMINDER_CHECK_SECONDS: u32 = 20;
 
 /// The time of the clock on the wall, in the form of a due date.
 fn wall_clock(time: &glib::DateTime) -> String {
@@ -87,6 +92,7 @@ impl AppController {
             return; // The action at its end shows them.
         }
         page.turn_on();
+        let now = wall_clock_now();
         let (show_done, read) = {
             let mut c = ctrl.borrow_mut();
             let read = c.with_database(|database| {
@@ -94,12 +100,13 @@ impl AppController {
                 let shown = lists.iter().find(|list| list.id == page.list.get());
                 page.list.set(shown.or(lists.first()).map_or(0, |list| list.id));
                 let todos = database.todos(page.list.get())?;
-                Ok((lists, todos))
+                Ok((lists, todos, database.overdue_count(&now)?))
             });
+            c.show_overdue(&now, read.as_ref().ok().map(|(.., overdue)| *overdue));
             (c.state.settings.show_done_todos, read)
         };
         match read {
-            Ok((lists, todos)) => page.show(lists, &todos, show_done),
+            Ok((lists, todos, _)) => page.show(lists, &todos, show_done, &now),
             Err(reason) => page.turn_off(&reason),
         }
     }
@@ -112,6 +119,98 @@ impl AppController {
                 Self::show_todos(&ctrl);
             }
         });
+    }
+
+    /// Puts the number on the button of the panel. Returns whether it or the day is a new one, so
+    /// that the dates on screen read differently, too.
+    fn show_overdue(&mut self, now: &str, count: Option<i64>) -> bool {
+        let day = now.split(' ').next().unwrap_or_default();
+        let overdue = count.map(|count| (day.to_string(), count));
+        let is_new = self.overdue != overdue;
+        if is_new {
+            self.panel.show_overdue(count.unwrap_or_default());
+            self.overdue = overdue;
+        }
+        is_new
+    }
+
+    /// Reminds of what is due from now on, and of what became due while the app was closed.
+    pub(super) fn start_reminders(ctrl: &Rc<RefCell<Self>>) {
+        let ctrl = Rc::downgrade(ctrl);
+        glib::spawn_future_local(async move {
+            let mut has_failed = false;
+            while let Some(running) = Self::while_running(&ctrl) {
+                let checked = Self::check_due_todos(&running);
+                drop(running);
+                let done = match checked {
+                    Ok(Some(bus)) => Self::remind(&ctrl, &bus).await,
+                    Ok(None) => Ok(()),
+                    Err(reason) => Err(reason),
+                };
+                if let (Err(reason), false) = (&done, has_failed) {
+                    let _ = writeln!(std::io::stderr(), "Could not remind of todos: {reason}");
+                }
+                has_failed = done.is_err();
+                glib::timeout_future_seconds(REMINDER_CHECK_SECONDS).await;
+            }
+        });
+    }
+
+    /// `None` after the app shut down, when the file with the todos must stay closed.
+    fn while_running(ctrl: &Weak<RefCell<Self>>) -> Option<Rc<RefCell<Self>>> {
+        ctrl.upgrade().filter(|ctrl| ctrl.borrow().self_ref.is_some())
+    }
+
+    /// Shows what the clock changed. Returns the way to the desktop if there is a reminder for it.
+    fn check_due_todos(ctrl: &Rc<RefCell<Self>>) -> Result<Option<gio::DBusConnection>, String> {
+        let now = wall_clock_now();
+        let (overdue, is_new) = {
+            let mut c = ctrl.borrow_mut();
+            let overdue = c.with_database(|database| database.overdue_count(&now));
+            let is_new = c.show_overdue(&now, overdue.as_ref().ok().copied());
+            (overdue, is_new)
+        };
+        if is_new {
+            Self::refresh_panel(ctrl);
+        }
+        overdue?;
+        let mut c = ctrl.borrow_mut();
+        let is_due = !c.state.settings.is_quiet(unix_now())
+            && c.with_database(|database| database.has_due(&now))?;
+        Ok(c.session_bus().filter(|_| is_due))
+    }
+
+    /// Claims the todos before it shows them: a reminder can get lost, but it never comes twice.
+    async fn remind(ctrl: &Weak<RefCell<Self>>, bus: &gio::DBusConnection) -> Result<(), String> {
+        // Right after a login there may be nothing yet that shows notifications.
+        let markup = reads_tags(bus).await.map_err(|err| err.to_string())?;
+        let todos = match Self::while_running(ctrl) {
+            Some(ctrl) if !ctrl.borrow().state.settings.is_quiet(unix_now()) => {
+                let now = wall_clock_now();
+                ctrl.borrow_mut().with_database(|database| database.claim_due(&now))?
+            }
+            _ => return Ok(()),
+        };
+        let Some(first) = todos.first() else {
+            return Ok(());
+        };
+        let text = reminder_text(&todos, markup);
+        let id = notify(bus, 0, "Reminder", text, false, 0).await.map_err(|err| err.to_string())?;
+        if let Some(ctrl) = ctrl.upgrade() {
+            ctrl.borrow_mut().reminders.insert(id, first.id);
+        }
+        Ok(())
+    }
+
+    /// Shows the panel with this todo, or only the panel if it was deleted.
+    pub(super) fn show_todo(ctrl: &Rc<RefCell<Self>>, id: i64) {
+        let page = Rc::clone(&ctrl.borrow().todos);
+        let todo = ctrl.borrow_mut().with_database(|database| database.todo(id));
+        if let Ok(Some(todo)) = todo {
+            page.list.set(todo.list_id);
+        }
+        Self::open_panel(ctrl, PanelPage::Todos);
+        page.go_to(id);
     }
 
     pub(super) fn run_todo_action(ctrl: &Rc<RefCell<Self>>, action: TodoAction) {

@@ -1,4 +1,4 @@
-use super::notification::one_line;
+use super::notification::{one_line, page_text};
 
 pub const MAX_TITLE: usize = 500;
 
@@ -29,6 +29,24 @@ pub struct Todo {
     pub source: Option<Source>,
 }
 
+impl Todo {
+    /// `now` has the form of a due date.
+    pub fn is_overdue(&self, now: &str) -> bool {
+        !self.done && self.due.as_deref().is_some_and(|due| due <= now)
+    }
+}
+
+/// What one notification says about all todos that are due. `markup` is whether the desktop says
+/// that it reads tags.
+pub fn reminder_text(todos: &[Todo], markup: bool) -> String {
+    let first = todos.first().map_or("", |todo| &todo.title);
+    let others = match todos.len() {
+        0 | 1 => String::new(),
+        count => format!("and {} more", count - 1),
+    };
+    page_text(first, &others, markup)
+}
+
 /// The title of a todo or the name of a list from what the user typed.
 pub fn clean_title(raw: &str) -> Option<String> {
     Some(one_line(raw, MAX_TITLE)).filter(|title| !title.is_empty())
@@ -53,16 +71,35 @@ pub fn step(todos: &[Todo], id: i64, by: isize) -> Option<(i64, Option<i64>)> {
 mod tests {
     use super::*;
 
+    fn todo(id: i64, done: bool) -> Todo {
+        Todo { id, list_id: 1, title: String::new(), due: None, done, source: None }
+    }
+
+    #[test]
+    fn an_open_todo_is_overdue_from_its_minute_on() {
+        let due = |done| Todo { due: Some("2026-12-26 09:00".to_string()), ..todo(1, done) };
+        assert!(!due(false).is_overdue("2026-12-26 08:59"));
+        assert!(due(false).is_overdue("2026-12-26 09:00"));
+        assert!(due(false).is_overdue("2027-01-01 00:00"));
+        assert!(!due(true).is_overdue("2027-01-01 00:00"));
+        assert!(!todo(1, false).is_overdue("2027-01-01 00:00"));
+    }
+
+    #[test]
+    fn a_reminder_names_the_first_todo_and_counts_the_others() {
+        let titled = |title: &str| Todo { title: title.to_string(), ..todo(1, false) };
+        let todos = [titled("Mail <b>Ann</b> & Bo"), titled("b"), titled("c")];
+        assert_eq!(reminder_text(&todos[..1], false), "Mail ‹b>Ann‹/b> & Bo");
+        assert_eq!(reminder_text(&todos[..1], true), "Mail &lt;b&gt;Ann&lt;/b&gt; &amp; Bo");
+        assert_eq!(reminder_text(&todos[1..], false), "b\nand 1 more");
+        assert_eq!(
+            reminder_text(&todos, true),
+            "Mail &lt;b&gt;Ann&lt;/b&gt; &amp; Bo\nand 2 more"
+        );
+    }
+
     #[test]
     fn a_step_passes_one_open_todo_and_stops_at_the_ends() {
-        let todo = |id, done| Todo {
-            id,
-            list_id: 1,
-            title: String::new(),
-            due: None,
-            done,
-            source: None,
-        };
         let todos = [todo(7, false), todo(3, false), todo(5, false), todo(4, true), todo(6, true)];
         assert_eq!(step(&todos, 3, -1), Some((7, Some(7))));
         assert_eq!(step(&todos, 5, -1), Some((3, Some(3))));

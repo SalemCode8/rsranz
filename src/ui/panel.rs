@@ -2,15 +2,18 @@ use gtk::prelude::*;
 use gtk::{atk, glib};
 
 use crate::domain::types::PanelPage;
+use crate::ui::downloads::set_shown;
 use crate::ui::icons::{icon_button, Icon};
 
 const WIDTH: i32 = 320;
+const BUTTON_NAME: &str = "Side panel (F9)";
 
 /// The panel beside the page with the user's own things. It takes the place of the downloads.
 pub struct SidePanel {
     pub root: gtk::Box,
     /// Opens and closes the panel.
     pub button: gtk::Button,
+    overdue: gtk::Label,
     pub close_btn: gtk::Button,
     pub stack: gtk::Stack,
     pub focus_before: glib::WeakRef<gtk::Widget>,
@@ -68,10 +71,29 @@ impl SidePanel {
         root.show_all();
         root.set_no_show_all(true);
         root.hide();
-        let button = tool_button(Icon::Panel, "Side panel (F9)");
+        let button = tool_button(Icon::Panel, BUTTON_NAME);
+        let overdue = gtk::Label::new(None);
+        overdue.style_context().add_class("badge-pill");
+        set_shown(&overdue, false);
+        if let Some(inside) = button.child().and_downcast::<gtk::Box>() {
+            inside.pack_start(&overdue, false, false, 0);
+        }
         // The page keeps the keyboard, so that it gets it back when the panel closes.
         button.set_focus_on_click(false);
-        Self { root, button, close_btn, stack, focus_before: glib::WeakRef::new() }
+        Self { root, button, overdue, close_btn, stack, focus_before: glib::WeakRef::new() }
+    }
+
+    /// Puts the number of overdue todos on the button.
+    pub fn show_overdue(&self, count: i64) {
+        self.overdue.set_text(&count.to_string());
+        self.overdue.set_visible(count > 0);
+        let name = match count {
+            0 => BUTTON_NAME.to_string(),
+            1 => "Side panel: 1 todo overdue (F9)".to_string(),
+            _ => format!("Side panel: {count} todos overdue (F9)"),
+        };
+        self.button.set_tooltip_text(Some(&name));
+        set_name(&self.button, &name);
     }
 
     /// Also while the whole window is hidden.
