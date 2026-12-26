@@ -566,6 +566,8 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         AppController::guard_hidden_window(Rc::downgrade(&controller), true);
     } else {
         window.show();
+        // GTK gave the keyboard to a button, so a login dialog of the page would wait for a click.
+        AppController::focus_stage(&controller);
         window.present();
     }
     window
