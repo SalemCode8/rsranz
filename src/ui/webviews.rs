@@ -332,6 +332,14 @@ impl WebViewPool {
             keep_the_keyboard(view);
             false
         });
+        view.connect_is_focus_notify(|view| {
+            let dialog = open_dialog(view, ANY_DIALOG);
+            if let Some(dialog) = dialog.filter(|dialog| view.is_focus() && dialog.is_mapped()) {
+                // WebKit gives the keyboard to the right field of its dialog, but only on this signal.
+                dialog.unmap();
+                dialog.map();
+            }
+        });
 
         let frame = (self.callbacks.on_view_created)(id, service, &view);
         (view, frame)
