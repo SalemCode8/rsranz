@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
@@ -17,7 +17,7 @@ use crate::domain::types::{is_safe_external_url, LinkTarget, ServiceItem};
 use crate::platform::uri::{parse_link, LinkRequest};
 use crate::ui::dialogs::open_question_dialog;
 use crate::ui::icons::{icon_button, Icon};
-use crate::ui::webviews::{ViewId, WebViewPool, FIND_HOST_CLASS};
+use crate::ui::webviews::{is_held_up, ViewId, WebViewPool, FIND_HOST_CLASS};
 
 /// For one service or tab. A sign-in window can open another one.
 const MAX_PEEKS: usize = 3;
@@ -446,11 +446,7 @@ impl AppController {
             c.remove_peek(id);
             c.render_peeks();
             c.check_find();
-            let view = match &owner {
-                ViewId::Service(id) => c.pool.service_view(id),
-                ViewId::Page(id) => c.pool.page_view(id),
-            };
-            view.filter(|view| view.is_mapped()).cloned()
+            c.view(&owner).filter(|view| view.is_mapped()).cloned()
         };
         if !Self::focus_peek(ctrl) {
             if let Some(view) = owner_view {
@@ -531,7 +527,80 @@ impl AppController {
     }
 
     pub(super) fn visible_peek(&self) -> Option<&Peek> {
-        self.peeks.iter().rev().find(|peek| peek.is_ready && self.is_on_stage(&peek.owner))
+        self.peeks_on_stage().find(|peek| self.page_holding_up(peek).is_none())
+    }
+
+    fn peeks_on_stage(&self) -> impl Iterator<Item = &Peek> {
+        self.peeks.iter().rev().filter(|peek| peek.is_ready && self.is_on_stage(&peek.owner))
+    }
+
+    fn view(&self, id: &ViewId) -> Option<&WebView> {
+        match id {
+            ViewId::Service(id) => self.pool.service_view(id),
+            ViewId::Page(id) => self.pool.page_view(id),
+        }
+    }
+
+    /// The page below the window of a script whose dialog also stops that window. The window would
+    /// hide the dialog, so it leaves the screen until the user has answered.
+    fn page_holding_up(&self, peek: &Peek) -> Option<&WebView> {
+        if !peek.is_script_window {
+            return None;
+        }
+        let is_hidden = |view: &&WebView| view.is_ancestor(&self.stage_layers) && is_held_up(view);
+        self.view(&peek.opener).filter(is_hidden).or_else(|| {
+            let is_opener = |other: &&Peek| ViewId::Page(other.id.clone()) == peek.opener;
+            self.page_holding_up(self.peeks.iter().find(is_opener)?)
+        })
+    }
+
+    /// The page with a dialog that took the window with the keyboard off the screen.
+    fn page_without_keyboard(&self) -> Option<&WebView> {
+        if self.window.focused_widget().is_some() {
+            return None;
+        }
+        self.peeks_on_stage().find_map(|peek| self.page_holding_up(peek))
+    }
+
+    pub(super) fn follow_dialog(ctrl: &Rc<RefCell<Self>>) {
+        ctrl.borrow_mut().render_peeks();
+        let is_covered = {
+            let c = ctrl.borrow();
+            let page = c.window.focused_widget().and_then(|focus| focus.downcast::<WebView>().ok());
+            c.visible_peek().zip(page).is_some_and(|(peek, page)| {
+                page.is_ancestor(&c.stage_layers) && !page.is_ancestor(&peek.layer)
+            })
+        };
+        if is_covered {
+            // WebKit gave the keyboard to the page of the dialog that closed.
+            Self::focus_peek(ctrl);
+        } else {
+            Self::hold_keyboard(ctrl);
+        }
+    }
+
+    /// Tells whether a dialog took the window with the keyboard off the screen. The dialog gets the
+    /// keyboard after a pause, because the user may still be typing for that window.
+    pub(super) fn hold_keyboard(ctrl: &Rc<RefCell<Self>>) -> bool {
+        {
+            let c = ctrl.borrow();
+            if c.page_without_keyboard().is_none() {
+                return false;
+            }
+            c.keyboard_held_since.set(Instant::now());
+        }
+        let weak = Rc::downgrade(ctrl);
+        glib::timeout_add_local_once(ANSWER_DELAY + Duration::from_millis(20), move || {
+            let page = weak.upgrade().and_then(|ctrl| {
+                let c = ctrl.borrow();
+                let has_paused = c.keyboard_held_since.get().elapsed() >= ANSWER_DELAY;
+                c.page_without_keyboard().filter(|_| has_paused).cloned()
+            });
+            if let Some(page) = page {
+                page.grab_focus();
+            }
+        });
+        true
     }
 
     pub(super) fn peek_view(&self) -> Option<&WebView> {

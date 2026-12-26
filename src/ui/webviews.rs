@@ -37,6 +37,7 @@ pub const FIND_HOST_CLASS: &str = "find-host";
 const MINI_WINDOW_SIZE: (i32, i32) = (400, 280);
 
 const ANY_DIALOG: &str = "WebKitWebViewDialog";
+const SCRIPT_DIALOG: &str = "WebKitScriptDialogImpl";
 
 const DELETE_REPEAT_INTERVAL: Duration = Duration::from_secs(1);
 /// Service workers were seen writing for 10 s after their page was gone.
@@ -324,8 +325,18 @@ impl WebViewPool {
             });
         }
 
-        view.connect_script_dialog(|view, _| {
+        let on_dialog = {
+            let id = id.name().to_string();
+            let on_page_event = Rc::clone(&self.callbacks.on_page_event);
+            Rc::new(move || on_page_event(&id, PageEvent::Dialog))
+        };
+        view.connect_remove({
+            let on_dialog = Rc::clone(&on_dialog);
+            move |_, _| on_dialog()
+        });
+        view.connect_script_dialog(move |view, _| {
             keep_the_keyboard(view);
+            on_dialog();
             false
         });
         view.connect_authenticate(|view, _| {
@@ -736,6 +747,12 @@ fn open_dialog(view: &WebView, kind: &str) -> Option<gtk::Widget> {
         }
     });
     dialog
+}
+
+/// Whether alert(), confirm() or prompt() holds up the scripts of a page, and with them those of
+/// every window that they opened.
+pub fn is_held_up(view: &WebView) -> bool {
+    open_dialog(view, SCRIPT_DIALOG).is_some()
 }
 
 /// A dialog of a page takes the keyboard when it appears. What the user is typing elsewhere must not

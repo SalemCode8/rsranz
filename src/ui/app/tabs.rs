@@ -443,6 +443,7 @@ impl AppController {
                     Self::focus_tab(ctrl);
                 }
             }
+            PageEvent::Dialog => Self::follow_dialog(ctrl),
             PageEvent::Ready => Self::show_script_window(ctrl, id),
             PageEvent::Closed => {
                 let is_tab = ctrl.borrow().state.tabs.iter().any(|tab| tab.id == id);

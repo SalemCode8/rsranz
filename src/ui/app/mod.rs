@@ -19,7 +19,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::io::Write;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -86,6 +86,7 @@ pub struct AppController {
     shown_problem: Option<PageProblem>,
     /// From bottom to top.
     peeks: Vec<peek::Peek>,
+    keyboard_held_since: Cell<Instant>,
     find: Option<find::FindBar>,
     pool: WebViewPool,
     pages: activity::Pages,
@@ -419,6 +420,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         stage_layers,
         shown_problem: None,
         peeks: Vec::new(),
+        keyboard_held_since: Cell::new(Instant::now()),
         find: None,
         pool,
         pages: Default::default(),
@@ -482,7 +484,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
                 AppController::dispatch_command(&ctrl, cmd);
                 return glib::Propagation::Stop;
             }
-            glib::Propagation::Proceed
+            AppController::hold_keyboard(&ctrl).into()
         });
     }
 

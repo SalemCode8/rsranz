@@ -18,6 +18,8 @@ pub enum PageEvent {
     Changed,
     /// A page with the logins of a service was led to this address of another site.
     LeftSite(String),
+    /// A dialog of its scripts opened or closed.
+    Dialog,
     /// The window that a script opened can be shown.
     Ready,
     /// A script closed the window that it had opened, or the view was only used for a download.
