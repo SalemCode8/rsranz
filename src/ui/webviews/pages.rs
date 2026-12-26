@@ -219,10 +219,9 @@ impl WebViewPool {
         self.all_views().find(|view| view.has_focus())
     }
 
-    /// The page that had the keyboard focus last, in any window.
-    pub fn last_focused_view(&self) -> Option<&WebView> {
-        let last = self.last_focused.upgrade()?;
-        self.all_views().find(|view| **view == last)
+    /// The page that this widget is, or that it belongs to.
+    pub fn view_at(&self, widget: &gtk::Widget) -> Option<&WebView> {
+        self.all_views().find(|view| *view == widget || widget.is_ancestor(*view))
     }
 
     pub fn id_of(&self, view: &WebView) -> Option<ViewId> {

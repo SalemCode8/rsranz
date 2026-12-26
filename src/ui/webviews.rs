@@ -102,7 +102,6 @@ pub struct WebViewPool {
     runtime: Rc<RefCell<HashMap<String, ServiceRuntime>>>,
     mini_window_size: Rc<Cell<(i32, i32)>>,
     quiet: bool,
-    last_focused: Rc<glib::WeakRef<WebView>>,
 }
 
 impl WebViewPool {
@@ -120,7 +119,6 @@ impl WebViewPool {
             runtime: Rc::new(RefCell::new(HashMap::new())),
             mini_window_size: Rc::new(Cell::new(MINI_WINDOW_SIZE)),
             quiet: false,
-            last_focused: Rc::default(),
         }
     }
 
@@ -355,13 +353,6 @@ impl WebViewPool {
                 // WebKit gives the keyboard to the right field of its dialog, but only on this signal.
                 dialog.unmap();
                 dialog.map();
-            }
-        });
-        view.connect_focus_in_event({
-            let last_focused = Rc::clone(&self.last_focused);
-            move |view, _| {
-                last_focused.set(Some(view));
-                glib::Propagation::Proceed
             }
         });
         view.connect_grab_focus(refuse_keyboard_for_scripts);

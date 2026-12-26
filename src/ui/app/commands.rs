@@ -8,12 +8,12 @@ use super::permissions::ANSWER_DELAY;
 use super::{show_window, AppController};
 use crate::domain::magic_bar::{Library, MagicBarAction, MagicBarItem};
 use crate::domain::state::new_id;
-use crate::domain::todos::Source;
 use crate::domain::types::{ShellCommand, ZoomStep};
 use crate::platform::link_handlers::follow_services;
 use crate::platform::uri::{parse_link, LinkRequest, LINKED_APPS};
 use crate::ui::dialogs::open_question_dialog;
 use crate::ui::magic_bar::{open_magic_bar, MagicBarInput};
+use crate::ui::todos::PageLink;
 use crate::ui::webviews::ViewId;
 
 fn open_dialog() -> Option<gtk::Window> {
@@ -158,14 +158,18 @@ impl AppController {
         let existing = ctrl.borrow_mut().magic_bar_win.take();
         match existing {
             Some(win) => win.close(),
-            None => Self::show_magic_bar(ctrl, ""),
+            None => {
+                let page = ctrl.borrow().page_to_link();
+                Self::show_magic_bar(ctrl, "", page);
+            }
         }
     }
 
-    fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str) {
-        let (parent, input, link) = {
+    /// `page` is the one that was in use before the bar opened.
+    fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str, page: Option<PageLink>) {
+        let (parent, input) = {
             let mut c = ctrl.borrow_mut();
-            let (link, page) = c.page_to_link().unzip();
+            let page = page.as_ref().map(|page| page.name.clone());
             let input = MagicBarInput {
                 state: c.state.clone(),
                 runtime: c.pool.runtime_snapshot(),
@@ -174,11 +178,11 @@ impl AppController {
                 library: Library { items: c.todo_items(), page },
                 query: query.to_string(),
             };
-            (c.window.clone(), input, link)
+            (c.window.clone(), input)
         };
         let ctrl_exec = Rc::clone(ctrl);
         let mb_win = open_magic_bar(&parent, input, move |item| {
-            AppController::execute_magic_bar_item(&ctrl_exec, item, link.as_ref());
+            AppController::execute_magic_bar_item(&ctrl_exec, item, page.as_ref());
         });
         let ctrl_close = Rc::clone(ctrl);
         mb_win.connect_destroy(move |_| {
@@ -225,11 +229,11 @@ impl AppController {
         self.render_header();
     }
 
-    /// The `link` leads to the page that was in use when the bar opened.
+    /// `page` is the one that was in use before the bar opened.
     fn execute_magic_bar_item(
         ctrl: &Rc<RefCell<Self>>,
         item: MagicBarItem,
-        link: Option<&Source>,
+        page: Option<&PageLink>,
     ) {
         ctrl.borrow_mut().record_recent(item.id);
         match item.action {
@@ -355,9 +359,10 @@ impl AppController {
             }
             MagicBarAction::ShowTodo(id) => AppController::show_todo(ctrl, id),
             MagicBarAction::AddTodo { title, linked } => {
-                AppController::add_todo(ctrl, &title, link.filter(|_| linked));
+                let link = page.filter(|_| linked).map(|page| &page.source);
+                AppController::add_todo(ctrl, &title, link);
             }
-            MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+"),
+            MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+", page.cloned()),
             MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();

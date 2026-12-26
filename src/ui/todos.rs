@@ -15,6 +15,7 @@ use crate::ui::drag::{
 use crate::ui::icons::{build_icon, icon_row_button, Icon};
 use crate::ui::panel::{set_name, tool_button};
 use crate::ui::popover::{attach_popover, close_and_run, popover_heading};
+use crate::ui::webviews::ViewId;
 
 const LISTS_WIDTH: i32 = 260;
 const LISTS_MAX_HEIGHT: i32 = 300;
@@ -59,6 +60,14 @@ pub enum TodoAction {
     RenameList,
     DeleteList,
     ToggleDone,
+}
+
+/// A page that a todo can get a link to.
+#[derive(Clone)]
+pub struct PageLink {
+    pub view: ViewId,
+    pub name: String,
+    pub source: Source,
 }
 
 type OnAction = Rc<dyn Fn(TodoAction)>;
@@ -265,7 +274,7 @@ pub struct TodosPage {
     lists: Rc<RefCell<Vec<TodoList>>>,
     bar: gtk::Box,
     entry: gtk::Entry,
-    link: RefCell<Option<Source>>,
+    link: Rc<RefCell<Option<PageLink>>>,
     link_btn: gtk::ToggleButton,
     link_label: gtk::Label,
     list_label: gtk::Label,
@@ -425,9 +434,14 @@ impl TodosPage {
             tooltip.set_text(Some(&text));
             true
         });
+        let link: Rc<RefCell<Option<PageLink>>> = Rc::default();
         link_btn.connect_toggled({
-            let on_action = Rc::clone(&on_action);
-            move |button| on_action(TodoAction::Link(button.is_active()))
+            let (on_action, link) = (Rc::clone(&on_action), Rc::clone(&link));
+            move |button| {
+                if button.is_active() != link.borrow().is_some() {
+                    on_action(TodoAction::Link(button.is_active()));
+                }
+            }
         });
         add_row.pack_start(&link_btn, false, false, 0);
         let add_btn = tool_button(Icon::Plus, "Add");
@@ -527,7 +541,7 @@ impl TodosPage {
             lists,
             bar,
             entry,
-            link: RefCell::default(),
+            link,
             link_btn,
             link_label,
             list_label,
@@ -587,6 +601,7 @@ impl TodosPage {
     pub fn clear_entry(&self) {
         self.entry.set_text("");
         self.set_link(None);
+        self.go_on_writing();
     }
 
     /// For a todo that could not be added, unless the user is writing another one here.
@@ -596,19 +611,21 @@ impl TodosPage {
         }
     }
 
+    pub fn go_on_writing(&self) {
+        self.entry.grab_focus_without_selecting();
+    }
+
     /// The link that the next todo gets.
-    pub fn link(&self) -> Option<Source> {
+    pub fn link(&self) -> Option<PageLink> {
         self.link.borrow().clone()
     }
 
-    /// Takes a link with the name of its page. The user goes on writing.
-    pub fn set_link(&self, link: Option<(Source, String)>) {
-        let (link, page) = link.unzip();
-        self.link_label.set_text(&format!("With a link to {}", page.unwrap_or_default()));
-        self.link_label.set_visible(link.is_some());
-        self.link_btn.set_active(link.is_some());
+    pub fn set_link(&self, link: Option<PageLink>) {
+        let (is_on, page) = (link.is_some(), link.as_ref().map_or("", |link| &link.name));
+        self.link_label.set_text(&format!("With a link to {page}"));
+        self.link_label.set_visible(is_on);
         self.link.replace(link);
-        self.entry.grab_focus_without_selecting();
+        self.link_btn.set_active(is_on);
     }
 
     /// The list on screen, or the first one if that is gone.

@@ -16,6 +16,7 @@ pub struct SidePanel {
     overdue: gtk::Label,
     pub close_btn: gtk::Button,
     pub stack: gtk::Stack,
+    /// What had the keyboard last, apart from the panel.
     pub focus_before: glib::WeakRef<gtk::Widget>,
 }
 
@@ -99,6 +100,13 @@ impl SidePanel {
     /// Also while the whole window is hidden.
     pub fn is_open(&self) -> bool {
         self.root.get_visible()
+    }
+
+    /// Also for a widget in a menu of the panel, which is a child of the window.
+    pub fn holds(&self, widget: &gtk::Widget) -> bool {
+        let popover = widget.ancestor(gtk::Popover::static_type());
+        let button = popover.and_downcast::<gtk::Popover>().and_then(|popover| popover.relative_to());
+        button.as_ref().unwrap_or(widget).is_ancestor(&self.root)
     }
 
     pub fn page(&self) -> PanelPage {

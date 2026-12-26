@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
+use webkit2gtk::WebView;
 
 use super::{set_class, show_window, AppController};
 use crate::domain::types::{PanelPage, ShellCommand};
@@ -17,6 +18,19 @@ impl AppController {
             let settings = &c.state.settings;
             (Rc::clone(&c.panel), settings.panel_open, settings.panel_page)
         };
+        ctrl.borrow().window.connect_set_focus({
+            let panel = Rc::downgrade(&panel);
+            move |window, focus| {
+                let Some(panel) = panel.upgrade() else {
+                    return;
+                };
+                // Without a new widget, the one that loses the keyboard counts.
+                let changed = focus.cloned().or_else(|| window.focused_widget());
+                if !changed.is_some_and(|changed| panel.holds(&changed)) {
+                    panel.focus_before.set(focus);
+                }
+            }
+        });
         panel.show_page(page);
         panel.root.set_visible(open);
         Self::refresh_panel(ctrl);
@@ -50,20 +64,20 @@ impl AppController {
 
     /// Gives the keyboard to the page of the panel. Only the user opens it, never a web page.
     pub(super) fn open_panel(ctrl: &Rc<RefCell<Self>>, page: PanelPage) {
-        let (window, panel) = {
+        let (window, panel, web_page) = {
             let c = ctrl.borrow();
-            (c.window.clone(), Rc::clone(&c.panel))
+            (c.window.clone(), Rc::clone(&c.panel), c.page_with_keyboard().cloned())
         };
         // In a hidden window the downloads do not count as open.
         if !window.is_active() {
             show_window(&window);
         }
-        Self::close_downloads(ctrl);
-        let focus = window.focused_widget();
-        if !focus.as_ref().is_some_and(|focus| ctrl.borrow().is_in_panel(focus)) {
-            panel.focus_before.set(focus.as_ref());
-        }
         Self::show_panel(ctrl, page);
+        // F9 also works in the other windows.
+        let is_elsewhere = |view: &WebView| view.toplevel().as_ref() != Some(window.upcast_ref());
+        if let Some(view) = web_page.filter(is_elsewhere) {
+            panel.focus_before.set(Some(view.upcast_ref()));
+        }
         let shown = panel.stack.visible_child();
         if !shown.is_some_and(|shown| shown.child_focus(gtk::DirectionType::TabForward)) {
             panel.close_btn.grab_focus();
@@ -80,16 +94,17 @@ impl AppController {
     }
 
     pub(super) fn close_panel(ctrl: &Rc<RefCell<Self>>) {
-        let (window, panel) = {
+        let (window, panel, todos) = {
             let c = ctrl.borrow();
-            (c.window.clone(), Rc::clone(&c.panel))
+            (c.window.clone(), Rc::clone(&c.panel), Rc::clone(&c.todos))
         };
         if !panel.is_open() {
             return;
         }
         let focus = window.focused_widget();
-        let had_keyboard = focus.is_none_or(|focus| ctrl.borrow().is_in_panel(&focus));
+        let had_keyboard = focus.is_none_or(|focus| panel.holds(&focus));
         panel.root.hide();
+        todos.set_link(None);
         if had_keyboard {
             Self::give_keyboard_back(ctrl, panel.focus_before.upgrade());
         }
@@ -142,12 +157,5 @@ impl AppController {
                 PanelPage::Todos => Self::show_todos(ctrl),
             }
         }
-    }
-
-    /// Also in a menu of the panel, which is a child of the window.
-    pub(super) fn is_in_panel(&self, widget: &gtk::Widget) -> bool {
-        let popover = widget.ancestor(gtk::Popover::static_type());
-        let button = popover.and_downcast::<gtk::Popover>().and_then(|popover| popover.relative_to());
-        button.as_ref().unwrap_or(widget).is_ancestor(&self.panel.root)
     }
 }

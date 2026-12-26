@@ -682,7 +682,7 @@ impl AppController {
         focus.ancestor(gtk::Popover::static_type()).is_some()
             || self.is_in_find_bar(focus)
             || self.is_in_downloads(focus)
-            || self.is_in_panel(focus)
+            || self.panel.holds(focus)
     }
 
     /// Whether a preview covers this widget of the stage.

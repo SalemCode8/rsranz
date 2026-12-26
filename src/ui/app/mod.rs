@@ -225,6 +225,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     let search_rail_btn = icon_button(Icon::Search, 15, None, Some("Open Magic Bar (Ctrl+K)"));
     search_rail_btn.set_halign(gtk::Align::Center);
     search_rail_btn.style_context().add_class("rail-search-btn");
+    search_rail_btn.set_focus_on_click(false);
     rail.pack_start(&search_rail_btn, false, false, 2);
 
     let unread_btn = icon_button(Icon::Inbox, 15, None, Some("Unread messages"));
@@ -265,7 +266,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         let page_name = move || {
             let ctrl = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade)?;
             let link = ctrl.try_borrow().ok()?.page_to_link();
-            link.map(|(_, name)| name)
+            link.map(|link| link.name)
         };
         let holder = Rc::clone(&weak_holder);
         Rc::new(TodosPage::new(page_name, move |action| {

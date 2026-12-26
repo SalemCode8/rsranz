@@ -14,7 +14,7 @@ use crate::domain::magic_bar::{todo_item, MagicBarItem};
 use crate::domain::todos::{clean_title, due_text, reminder_text, source, step, Source};
 use crate::domain::types::PanelPage;
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
-use crate::ui::todos::TodoAction;
+use crate::ui::todos::{PageLink, TodoAction};
 use crate::ui::webviews::ViewId;
 
 const COPY_CHECK_SECONDS: u32 = 60 * 60;
@@ -226,16 +226,19 @@ impl AppController {
         page.go_to(id);
     }
 
-    /// The page that the user is on as the link of a new todo, and its name.
-    pub(super) fn page_to_link(&self) -> Option<(Source, String)> {
-        let view = self.pool.id_of(self.page_in_use()?)?;
+    /// The page that the user is on, for the link of a new todo.
+    pub(super) fn page_to_link(&self) -> Option<PageLink> {
+        self.link_to(self.pool.id_of(self.page_in_use()?)?)
+    }
+
+    fn link_to(&self, view: ViewId) -> Option<PageLink> {
         let (_, service_id) = self.origin_of(&view)?;
-        let link = source(service_id.as_deref(), &self.address_of(&view)?)?;
+        let source = source(service_id.as_deref(), &self.address_of(&view)?)?;
         let name = match &view {
             ViewId::Service(id) => self.service_name(Some(id))?.to_string(),
             ViewId::Page(_) => self.site_of(&view)?,
         };
-        Some((link, name))
+        Some(PageLink { view, name, source })
     }
 
     /// All open todos for the Magic Bar. The panel tells why there are none if reading them fails.
@@ -323,7 +326,11 @@ impl AppController {
                 let Some(title) = clean_title(&page.typed()) else {
                     return Ok(());
                 };
-                let link = page.link();
+                let link = page.link().map(|link| {
+                    // The page may have moved on, but the link stays on the site that was named.
+                    let now = ctrl.borrow().link_to(link.view.clone());
+                    now.filter(|now| now.name == link.name).unwrap_or(link).source
+                });
                 ctrl.borrow_mut()
                     .with_database(|database| database.add_todo(shown, &title, link.as_ref()))?;
                 page.clear_entry();
@@ -332,6 +339,7 @@ impl AppController {
                 let link = ctrl.borrow().page_to_link().filter(|_| is_wanted);
                 let is_missing = is_wanted && link.is_none();
                 page.set_link(link);
+                page.go_on_writing();
                 if is_missing {
                     return Err("There is no web page to link to.".to_string());
                 }

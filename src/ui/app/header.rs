@@ -363,6 +363,8 @@ impl AppController {
         search_btn.add(&search_inner);
         search_btn.style_context().add_class("pill-btn");
         search_btn.style_context().add_class("is-search");
+        // The page keeps the keyboard, so that the bar knows which one is in use.
+        search_btn.set_focus_on_click(false);
         {
             let ctrl = Rc::clone(&ctrl);
             search_btn.connect_clicked(move |_| {

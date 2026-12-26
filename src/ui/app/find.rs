@@ -303,11 +303,31 @@ impl AppController {
         }
     }
 
-    /// The page that the user was in last, if it is still on screen. A split view shows two.
+    /// The page with the keyboard, or the one that had it before the panel. A split view shows two.
     pub(super) fn page_in_use(&self) -> Option<&WebView> {
-        let last = self.pool.last_focused_view();
-        last.filter(|view| view.is_mapped() && !self.is_under_peek(view.upcast_ref()))
+        let focus = match self.window.focused_widget() {
+            Some(focus) if self.panel.holds(&focus) => self.panel.focus_before.upgrade(),
+            focus => focus,
+        };
+        let is_shown = |view: &&WebView| view.is_mapped() && !self.is_under_peek(view.upcast_ref());
+        self.page_with_keyboard()
+            .or_else(|| self.page_at(&focus?).filter(is_shown))
             .or_else(|| self.page_to_search())
+    }
+
+    /// In any window, also while the user is in the bar over the page.
+    pub(super) fn page_with_keyboard(&self) -> Option<&WebView> {
+        let bar = self.find.as_ref().filter(|bar| bar.entry.has_focus());
+        self.pool.focused_view().or_else(|| self.page_at(bar?.entry.upcast_ref()))
+    }
+
+    fn page_at(&self, widget: &gtk::Widget) -> Option<&WebView> {
+        match &self.find {
+            Some(bar) if widget.is_ancestor(&bar.root) => {
+                self.pool.view_at(bar.search.view.upgrade()?.upcast_ref())
+            }
+            _ => self.pool.view_at(widget),
+        }
     }
 
     fn page_to_search(&self) -> Option<&WebView> {
