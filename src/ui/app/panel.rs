@@ -50,17 +50,18 @@ impl AppController {
 
     /// Gives the keyboard to the page of the panel. Only the user opens it, never a web page.
     pub(super) fn open_panel(ctrl: &Rc<RefCell<Self>>, page: PanelPage) {
-        Self::close_downloads(ctrl);
         let (window, panel) = {
             let c = ctrl.borrow();
             (c.window.clone(), Rc::clone(&c.panel))
         };
+        // In a hidden window the downloads do not count as open.
+        if !window.is_active() {
+            show_window(&window);
+        }
+        Self::close_downloads(ctrl);
         let focus = window.focused_widget();
         if !focus.as_ref().is_some_and(|focus| ctrl.borrow().is_in_panel(focus)) {
             panel.focus_before.set(focus.as_ref());
-        }
-        if !window.is_active() {
-            show_window(&window);
         }
         panel.show_page(page);
         panel.root.show();
