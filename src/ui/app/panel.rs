@@ -37,6 +37,8 @@ impl AppController {
                 }
             }
         });
+        // GTK gives the keyboard to a page as it opens it, and an empty one cannot take it.
+        Self::show_translation(ctrl);
         panel.show_page(page);
         panel.root.set_visible(open);
         Self::refresh_panel(ctrl);
