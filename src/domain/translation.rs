@@ -336,8 +336,9 @@ pub fn answer(
             match choice["finish_reason"].as_str() {
                 _ if is_refused => return Err(TranslationError::Declined),
                 Some("content_filter") => return Err(TranslationError::Declined),
-                Some("length") => return Err(TranslationError::CutOff),
-                _ => (message["content"].as_str(), None),
+                // Some servers do not tell.
+                Some("stop") | None => (message["content"].as_str(), None),
+                Some(_) => return Err(TranslationError::CutOff),
             }
         }
     };
@@ -682,7 +683,9 @@ mod tests {
                 json!({"choices": [{"finish_reason": reason, "message": message}]}),
             )
         };
-        assert_eq!(openai(json!("length"), json!(null)), Err(TranslationError::CutOff));
+        for reason in ["length", "insufficient_system_resource", "aborted", "tool_calls", "new_reason"] {
+            assert_eq!(openai(json!(reason), json!(null)), Err(TranslationError::CutOff), "{reason}");
+        }
         assert_eq!(openai(json!("content_filter"), json!(null)), Err(TranslationError::Declined));
         assert_eq!(openai(json!("stop"), json!("No.")), Err(TranslationError::Declined));
         assert_eq!(text(openai(json!(null), json!(""))), "Hal");
@@ -700,10 +703,8 @@ mod tests {
         }
         let empty = read(Provider::LibreTranslate, json!({"translatedText": " \u{0}\n"}));
         assert_eq!(empty, Err(TranslationError::Unreadable));
-        let calls = json!({"choices": [{
-            "finish_reason": "tool_calls", "message": {"content": null},
-        }]});
-        assert_eq!(read(Provider::OpenAi, calls), Err(TranslationError::Unreadable));
+        let no_text = json!({"choices": [{"finish_reason": "stop", "message": {"content": null}}]});
+        assert_eq!(read(Provider::OpenAi, no_text), Err(TranslationError::Unreadable));
         let only_thinking = json!({"stop_reason": "end_turn", "content": [{"type": "thinking"}]});
         assert_eq!(read(Provider::Anthropic, only_thinking), Err(TranslationError::Unreadable));
     }

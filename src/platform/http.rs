@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::time::Duration;
 
 use glib::translate::IntoGlib;
@@ -8,6 +9,8 @@ use thiserror::Error;
 use url::Url;
 
 use crate::domain::translation::is_on_this_computer;
+
+const MAX_EARLY_ANSWERS: u32 = 20;
 
 pub struct Request {
     pub method: &'static str,
@@ -33,6 +36,8 @@ pub enum HttpError {
     TimedOut,
     #[error("The answer of the server is too long.")]
     TooLong,
+    #[error("The server does not give a proper answer.")]
+    Endless,
     #[error("The certificate of the server is not valid, so nothing was sent.")]
     Certificate,
     #[error("Cannot reach the server: {0}")]
@@ -43,6 +48,10 @@ impl From<glib::Error> for HttpError {
     fn from(error: glib::Error) -> Self {
         if error.matches(gio::TlsError::BadCertificate) {
             return Self::Certificate;
+        }
+        // Only `exchange` itself does this.
+        if error.matches(gio::IOErrorEnum::Cancelled) {
+            return Self::Endless;
         }
         Self::Failed(error)
     }
@@ -83,6 +92,22 @@ async fn exchange(request: &Request, max_bytes: usize) -> Result<Response, HttpE
     if let Some((kind, bytes)) = &request.body {
         message.set_request_body_from_bytes(Some(kind), Some(&glib::Bytes::from(bytes)));
     }
+    // Only HTTP/1.1. If a server refuses a request over HTTP/2, soup sends it again at once, without its
+    // body, and as often as the server refuses. `connect_network_event` panics if there is no connection yet.
+    message.connect_local("network-event", false, |values| {
+        if let Ok(connection) = values[2].get::<gio::TlsConnection>() {
+            connection.set_advertised_protocols(["http/1.1"]);
+        }
+        None
+    });
+    // soup reads these without a pause, in which the time limit could end it.
+    let (early_answers, weak) = (Cell::new(0), session.downgrade());
+    message.connect_got_informational(move |_| {
+        early_answers.set(early_answers.get() + 1);
+        if let Some(session) = weak.upgrade().filter(|_| early_answers.get() > MAX_EARLY_ANSWERS) {
+            session.abort();
+        }
+    });
 
     let priority = glib::Priority::DEFAULT;
     let stream = session.send_future(&message, priority).await?;
@@ -292,6 +317,39 @@ mod tests {
         let result = send_now(&post(&url), SECOND / 5);
         assert!(matches!(result, Err(HttpError::TimedOut)));
         assert!(closed.recv_timeout(2 * SECOND).unwrap() < SECOND);
+    }
+
+    #[test]
+    fn only_http_1_is_offered_to_a_server() {
+        let (listener, url) = listener();
+        let hello = thread::spawn(move || {
+            let mut hello = [0; 8192];
+            let count = listener.accept().unwrap().0.read(&mut hello).unwrap();
+            hello[..count].to_vec()
+        });
+        let url = Url::parse(&url.as_str().replace("http:", "https:")).unwrap();
+        assert!(send_now(&post(&url), SECOND).is_err());
+        // The length of the list, then of its only entry.
+        let offer = b"\x00\x09\x08http/1.1";
+        assert!(hello.join().unwrap().windows(offer.len()).any(|part| part == offer));
+    }
+
+    #[test]
+    fn a_server_cannot_hold_the_app_with_endless_early_answers() {
+        const EARLY: &str = "HTTP/1.1 103 Early Hints\r\n\r\n";
+        let (url, _requests) = server(EARLY.repeat(3) + &answer("200 OK", "Hallo"));
+        assert_eq!(send_now(&post(&url), SECOND).unwrap().body, b"Hallo");
+
+        let (listener, url) = listener();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let (start, early) = (Instant::now(), EARLY.repeat(1000));
+            while start.elapsed() < 4 * SECOND && stream.write_all(early.as_bytes()).is_ok() {}
+        });
+        let start = Instant::now();
+        assert!(matches!(send_now(&post(&url), SECOND), Err(HttpError::Endless)));
+        assert!(start.elapsed() < SECOND);
     }
 
     #[test]
