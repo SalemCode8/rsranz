@@ -116,6 +116,8 @@ pub struct AppController {
     todos: Rc<TodosPage>,
     snippets: Rc<SnippetsPage>,
     translation: Rc<TranslationPage>,
+    /// The last change of the translation service. It can still wait for the password store.
+    translation_setup: Option<glib::JoinHandle<()>>,
     /// The page where the user last clicked or pressed a key, and when.
     pressed_page: RefCell<Option<(glib::WeakRef<WebView>, Instant)>>,
     /// The number of overdue todos on the button of the panel, and the day when it was put there.
@@ -509,6 +511,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         todos,
         snippets,
         translation,
+        translation_setup: None,
         pressed_page: RefCell::default(),
         overdue: None,
         database: None,

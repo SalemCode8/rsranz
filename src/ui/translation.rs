@@ -278,7 +278,7 @@ impl TranslationPage {
         self.show_job(true);
     }
 
-    fn cancel(&self) {
+    pub fn cancel(&self) {
         // The handle keeps the connection open until it is dropped as well.
         if let Some(job) = self.job.take() {
             job.abort();
@@ -411,7 +411,11 @@ impl SetupPage {
         page.show(settings);
         page.services.connect_changed({
             let page = Rc::clone(&page);
-            move |_| page.show_fields()
+            move |_| {
+                // It would go to the server of the other service.
+                page.key.set_text("");
+                page.show_fields();
+            }
         });
         for entry in [&page.address, &page.model, &page.key] {
             let save_btn = page.save_btn.clone();

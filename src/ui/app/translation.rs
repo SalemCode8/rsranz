@@ -16,7 +16,7 @@ use crate::domain::translation::{
 };
 use crate::domain::types::{PanelPage, TranslationSettings};
 use crate::platform::http;
-use crate::platform::secrets::SecretStore;
+use crate::platform::secrets::{SecretError, SecretStore};
 use crate::ui::translation::{SetupAction, SetupPage, TranslationAction};
 
 /// An AI model on this computer can be slow.
@@ -199,8 +199,8 @@ impl AppController {
                 let c = ctrl.borrow();
                 (c.session_bus(), c.state.settings.translation.clone())
             };
-            let page = Rc::clone(page);
-            glib::spawn_future_local(async move {
+            let (page, waiting) = (Rc::clone(page), Rc::clone(&ctrl));
+            let job = glib::spawn_future_local(async move {
                 let result = match action {
                     SetupAction::Save(setup) => Self::set_up(&ctrl, bus, &old, setup).await,
                     SetupAction::ForgetKey => Self::forget_key(&ctrl, bus, &old).await,
@@ -209,6 +209,11 @@ impl AppController {
                 page.finish(&settings, result.map_err(|err| err.to_string()));
                 Self::refresh_panel(&ctrl);
             });
+            // One that still waits for the password store would undo this one later.
+            let before = waiting.borrow_mut().translation_setup.replace(job);
+            if let Some(before) = before {
+                before.abort();
+            }
         });
         page.root.clone()
     }
@@ -225,13 +230,21 @@ impl AppController {
             let store = SecretStore::open(bus.clone()).await?;
             store.save(name, "Switchboard: key for translation", &key).await?;
         }
-        Self::save_translation(ctrl, new)?;
-        // Nobody could delete it later.
-        if old.has_key && key_name(old) != name {
-            let deleted = delete_key(bus, old).await;
-            deleted.map_err(|err| anyhow!("Saved, but the key of before is not deleted: {err}"))?;
+        // Nobody could delete it once the settings have changed.
+        let deleted = if old.has_key && key_name(old) != name {
+            delete_key(bus, old).await
+        } else {
+            Ok(())
+        };
+        match deleted {
+            Ok(()) => Self::save_translation(ctrl, new),
+            // Otherwise nobody without a store could choose another service.
+            Err(err @ SecretError::NoStore) => {
+                Self::save_translation(ctrl, new)?;
+                Err(anyhow!("Saved, but the old key is not deleted: {err}"))
+            }
+            Err(err) => Err(anyhow!("Not saved, because the old key cannot be deleted: {err}")),
         }
-        Ok(())
     }
 
     async fn forget_key(
@@ -244,18 +257,27 @@ impl AppController {
     }
 
     fn save_translation(ctrl: &Rc<RefCell<Self>>, mut new: TranslationSettings) -> Result<()> {
-        let mut c = ctrl.borrow_mut();
-        // The panel can have changed it while the password store asked the user.
-        new.language.clone_from(&c.state.settings.translation.language);
-        let saved = c.save_setting(new, |settings| &mut settings.translation);
-        saved.map_err(|reason| anyhow!(reason))
+        let (page, is_other) = {
+            let mut c = ctrl.borrow_mut();
+            // The panel can have changed it while the password store asked the user.
+            new.language.clone_from(&c.state.settings.translation.language);
+            let is_other = new != c.state.settings.translation;
+            let saved = c.save_setting(new, |settings| &mut settings.translation);
+            saved.map_err(|reason| anyhow!(reason))?;
+            (Rc::clone(&c.translation), is_other)
+        };
+        // The panel now names another server than the one that has the text.
+        if is_other {
+            page.cancel();
+        }
+        Ok(())
     }
 }
 
 async fn delete_key(
     bus: Option<gio::DBusConnection>,
     settings: &TranslationSettings,
-) -> Result<()> {
+) -> Result<(), SecretError> {
     if let Some(name) = key_name(settings) {
         SecretStore::open(bus).await?.delete(&name).await?;
     }
