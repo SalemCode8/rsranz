@@ -468,6 +468,9 @@ impl AppController {
                 SettingChange::AutoMiniWindow(value) => {
                     ctrl.borrow_mut().save_setting(value, |s| &mut s.auto_mini_window)
                 }
+                SettingChange::SnippetTrigger(value) => {
+                    ctrl.borrow_mut().save_setting(value, |s| &mut s.snippet_trigger)
+                }
                 SettingChange::KeepAllWorkspacesLoaded(value) => {
                     let mut c = ctrl.borrow_mut();
                     c.save_setting(value, |s| &mut s.keep_all_workspaces_loaded)?;

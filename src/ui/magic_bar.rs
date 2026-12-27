@@ -27,7 +27,7 @@ pub struct MagicBarInput {
 }
 
 pub fn open_magic_bar(
-    parent: &gtk::ApplicationWindow,
+    parent: &gtk::Window,
     input: MagicBarInput,
     on_execute: impl Fn(MagicBarItem) + 'static,
 ) -> gtk::Window {

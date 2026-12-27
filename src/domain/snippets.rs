@@ -126,6 +126,36 @@ impl Template {
     }
 }
 
+/// Sees `;;` at the start of a word. It keeps none of the text that the user types.
+#[derive(Debug, Default)]
+pub enum InlineTrigger {
+    #[default]
+    WordStart,
+    Semicolon,
+    InWord,
+}
+
+impl InlineTrigger {
+    /// Returns whether this was the second semicolon.
+    pub fn typed(&mut self, text: &str) -> bool {
+        let Some(last) = text.chars().last() else {
+            return false;
+        };
+        let is_hit = matches!(self, Self::Semicolon) && text == ";";
+        *self = match self {
+            Self::WordStart if text == ";" => Self::Semicolon,
+            _ if is_hit || last.is_whitespace() => Self::WordStart,
+            _ => Self::InWord,
+        };
+        is_hit
+    }
+
+    /// The cursor may be somewhere else now.
+    pub fn interrupted(&mut self) {
+        *self = Self::WordStart;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,6 +261,67 @@ mod tests {
         }
         // It is measured as it is saved.
         assert!(check("name", &lines(500).replace('\n', "\r\n")).is_ok());
+    }
+
+    /// What is typed, one string for each input. `None` is a click or a key without a character.
+    fn hits(inputs: &[Option<&str>]) -> Vec<bool> {
+        let mut trigger = InlineTrigger::default();
+        let hit = |input: &Option<&str>| match input {
+            Some(text) => trigger.typed(text),
+            None => {
+                trigger.interrupted();
+                false
+            }
+        };
+        inputs.iter().map(hit).collect()
+    }
+
+    #[test]
+    fn two_semicolons_at_the_start_of_a_word_open_the_list() {
+        for (typed, is_hit) in [
+            (";;", true),
+            ("hey ;;", true),
+            ("مرحبا ;;", true),
+            ("a\u{a0};;", true),
+            ("for(;;", false),
+            ("hey;;", false),
+            ("a;b;", false),
+            ("; ;", false),
+            (";a;", false),
+            (";", false),
+            ("،،", false),
+        ] {
+            let inputs: Vec<String> = typed.chars().map(String::from).collect();
+            let inputs: Vec<_> = inputs.iter().map(|input| Some(input.as_str())).collect();
+            let hits = hits(&inputs);
+            assert_eq!(hits.last(), Some(&is_hit), "{typed:?}");
+            assert!(!hits[..hits.len() - 1].contains(&true), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_or_another_key_between_the_semicolons_counts() {
+        let semicolon = Some(";");
+        assert_eq!(hits(&[semicolon, None, semicolon]), [false; 3]);
+        assert_eq!(hits(&[semicolon, None, semicolon, semicolon]), [false, false, false, true]);
+        assert_eq!(hits(&[Some("a"), None, semicolon, semicolon]), [false, false, false, true]);
+    }
+
+    #[test]
+    fn only_single_semicolons_open_the_list() {
+        // The app puts its own texts into the page in one piece.
+        let semicolon = Some(";");
+        assert_eq!(hits(&[Some(";;")]), [false]);
+        assert_eq!(hits(&[Some(";;"), semicolon, semicolon]), [false; 3]);
+        assert_eq!(hits(&[semicolon, Some(";;")]), [false; 2]);
+        assert_eq!(hits(&[Some("你好 "), semicolon, semicolon]), [false, false, true]);
+        // An input method can send nothing.
+        assert_eq!(hits(&[semicolon, Some(""), semicolon]), [false, false, true]);
+    }
+
+    #[test]
+    fn after_a_hit_the_trigger_starts_afresh() {
+        assert_eq!(hits(&[Some(";"); 5]), [false, true, false, true, false]);
     }
 
     #[test]

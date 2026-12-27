@@ -20,6 +20,7 @@ pub enum SettingChange {
     AppLinks(&'static str, bool),
     SearchEngine(SearchEngine),
     AutoMiniWindow(bool),
+    SnippetTrigger(bool),
 }
 
 type OnChange = dyn Fn(SettingChange) -> Result<(), String>;
@@ -182,6 +183,11 @@ pub fn open_settings_dialog(
     mini_note.set_max_width_chars(50);
     mini_note.style_context().add_class("header-subtitle");
     general.pack_start(&mini_note, false, false, 0);
+    add_switch(
+        "Type ;; in a service to pick a snippet",
+        settings.snippet_trigger,
+        SettingChange::SnippetTrigger,
+    );
 
     let links = gtk::Box::new(gtk::Orientation::Vertical, 12);
     add_choice(

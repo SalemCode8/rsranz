@@ -176,7 +176,26 @@ impl AppController {
         }
     }
 
+    /// The user typed `;;` into the page of a service.
+    fn pick_snippet(ctrl: &Rc<RefCell<Self>>) {
+        let page = {
+            let mut c = ctrl.borrow_mut();
+            let is_on = c.state.settings.snippet_trigger;
+            let Some(mut target) = c.snippet_target().filter(|_| is_on) else {
+                return;
+            };
+            if c.snippet_items(&target).is_empty() {
+                return;
+            }
+            // The snippet takes the place of the semicolons.
+            target.typed = 2;
+            PageBefore { link: c.page_to_link(), target: Some(target) }
+        };
+        Self::show_magic_bar(ctrl, "/", page);
+    }
+
     fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str, page: PageBefore) {
+        let own_window = page.target.as_ref().and_then(SnippetTarget::own_window);
         let (parent, input) = {
             let mut c = ctrl.borrow_mut();
             let mut items = c.todo_items();
@@ -192,7 +211,7 @@ impl AppController {
                 library: Library { items, page },
                 query: query.to_string(),
             };
-            (c.window.clone(), input)
+            (own_window.unwrap_or_else(|| c.window.clone().upcast()), input)
         };
         let ctrl_exec = Rc::clone(ctrl);
         let mb_win = open_magic_bar(&parent, input, move |item| {
@@ -463,6 +482,7 @@ impl AppController {
                 AppController::toggle_downloads(ctrl);
             }
             ShellCommand::TogglePanel => AppController::toggle_panel(ctrl),
+            ShellCommand::PickSnippet => AppController::pick_snippet(ctrl),
             ShellCommand::Zoom(step) => ctrl.borrow_mut().zoom_focused(step),
             ShellCommand::SwitchIndex(index) => {
                 let mut c = ctrl.borrow_mut();

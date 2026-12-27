@@ -23,6 +23,8 @@ pub(super) struct SnippetTarget {
     view: glib::WeakRef<WebView>,
     pub(super) name: String,
     origin: String,
+    /// How many characters before the cursor the snippet replaces.
+    pub(super) typed: usize,
 }
 
 impl SnippetTarget {
@@ -34,6 +36,13 @@ impl SnippetTarget {
         };
         self.view.upgrade().filter(is_same)
     }
+
+    /// The window that the user is in after `;;`. The main one can be minimized, and with it all that
+    /// belongs to it.
+    pub(super) fn own_window(&self) -> Option<gtk::Window> {
+        let view = self.view.upgrade().filter(|_| self.typed > 0)?;
+        view.toplevel().and_downcast()
+    }
 }
 
 impl AppController {
@@ -42,13 +51,17 @@ impl AppController {
         let view = self.page_in_use()?;
         let name = self.name_of(&self.pool.id_of(view)?)?;
         let origin = origin_of(&view.uri()?)?;
-        Some(SnippetTarget { view: view.downgrade(), name, origin })
+        Some(SnippetTarget { view: view.downgrade(), name, origin, typed: 0 })
     }
 
     /// All snippets for the Magic Bar. The panel tells why there are none if reading them fails.
     pub(super) fn snippet_items(&mut self, target: &SnippetTarget) -> Vec<MagicBarItem> {
         let snippets = self.with_database(|database| database.snippets()).unwrap_or_default();
         snippets.iter().map(|snippet| snippet_item(snippet, &target.name)).collect()
+    }
+
+    fn window_over(&self, target: &SnippetTarget) -> gtk::Window {
+        target.own_window().unwrap_or_else(|| self.window.clone().upcast())
     }
 
     /// Asks for what the snippet leaves open, and puts it where the cursor of the page is.
@@ -68,9 +81,9 @@ impl AppController {
         if questions.is_empty() {
             return Self::fill_snippet(ctrl, template, Vec::new(), target);
         }
-        let window = ctrl.borrow().window.clone();
+        let window = ctrl.borrow().window_over(&target);
         let ctrl = Rc::clone(ctrl);
-        open_fill_dialog(window.upcast_ref(), &snippet.name, &questions, move |answers| {
+        open_fill_dialog(&window, &snippet.name, &questions, move |answers| {
             Self::fill_snippet(&ctrl, template, answers, target);
         });
     }
@@ -82,6 +95,7 @@ impl AppController {
         target: SnippetTarget,
     ) {
         let uses_clipboard = template.uses_clipboard();
+        let window = ctrl.borrow().window_over(&target);
         let insert = {
             let ctrl = Rc::clone(ctrl);
             move |clipboard: &str| {
@@ -93,7 +107,6 @@ impl AppController {
         if !uses_clipboard {
             return insert("");
         }
-        let window = ctrl.borrow().window.clone();
         let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
         clipboard.request_text(move |_, text| {
             if let Some(text) = text.filter(|text| !text.is_empty()) {
@@ -110,8 +123,8 @@ impl AppController {
                     glib::idle_add_local_once(move || insert(""));
                 }
             };
-            let (window, class) = (window.upcast_ref(), "btn-primary");
-            open_question_dialog(window, title, message, labels, class, ANSWER_DELAY, on_answer);
+            let class = "btn-primary";
+            open_question_dialog(&window, title, message, labels, class, ANSWER_DELAY, on_answer);
         });
     }
 
@@ -121,9 +134,9 @@ impl AppController {
         }
         if !fits(&text) {
             let reason = "It has more than 100,000 characters or more than 500 lines.";
-            return Self::offer_copy(ctrl, reason, text);
+            return Self::offer_copy(ctrl, reason, text, &target);
         }
-        let (view, typed_text) = (target.view(), text.clone());
+        let (view, typed, typed_text) = (target.view(), target.typed, text.clone());
         let on_done = {
             let ctrl = Rc::clone(ctrl);
             move |is_done| {
@@ -135,18 +148,23 @@ impl AppController {
                     Some(_) => format!("Click into a text field of {name} first."),
                     None => format!("The page of {name} is gone or has moved to another site."),
                 };
-                Self::offer_copy(&ctrl, &reason, text);
+                Self::offer_copy(&ctrl, &reason, text, &target);
             }
         };
         match view {
-            Some(view) => type_into(&view, 0, &typed_text, on_done),
+            Some(view) => type_into(&view, typed, &typed_text, on_done),
             None => on_done(false),
         }
     }
 
     /// Only this puts a snippet into the clipboard, and only if the user wants it.
-    fn offer_copy(ctrl: &Rc<RefCell<Self>>, reason: &str, text: String) {
-        let window = ctrl.borrow().window.clone();
+    fn offer_copy(
+        ctrl: &Rc<RefCell<Self>>,
+        reason: &str,
+        text: String,
+        target: &SnippetTarget,
+    ) {
+        let window = ctrl.borrow().window_over(target);
         let title = "The snippet was not inserted";
         let labels = ["Copy text", "Close"];
         let on_answer = move |yes| {
@@ -154,8 +172,8 @@ impl AppController {
                 gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&text);
             }
         };
-        let (window, class) = (window.upcast_ref(), "btn-primary");
-        open_question_dialog(window, title, reason, labels, class, ANSWER_DELAY, on_answer);
+        let class = "btn-primary";
+        open_question_dialog(&window, title, reason, labels, class, ANSWER_DELAY, on_answer);
     }
 
     pub(super) fn show_snippets(ctrl: &Rc<RefCell<Self>>) {

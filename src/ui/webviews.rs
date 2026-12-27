@@ -382,6 +382,10 @@ impl WebViewPool {
         let (view, frame) =
             self.create_view(&ViewId::Service(service.id.clone()), Some(service), None);
 
+        // Not in tabs, previews and sign-in windows, which can show any site.
+        let on_command = Rc::clone(&self.callbacks.on_command);
+        typing::watch_trigger(&view, move || on_command(ShellCommand::PickSnippet));
+
         // Seed runtime entry.
         self.runtime.borrow_mut().insert(
             service.id.clone(),

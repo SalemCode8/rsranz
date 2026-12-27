@@ -1,21 +1,25 @@
 //! Puts text into a page the way an input method does. No script runs, and the clipboard stays as
 //! it is.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use webkit2gtk::{
-    InputHints, InputMethodContext, InputMethodContextExt, InputPurpose, WebView, WebViewExt,
+    InputHints, InputMethodContext, InputMethodContextExt, InputPurpose, LoadEvent, WebView,
+    WebViewExt,
 };
 
 use super::give_keyboard;
 use crate::domain::permissions::origin_of;
+use crate::domain::snippets::InlineTrigger;
 
 const MAX_WAIT: Duration = Duration::from_secs(2);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// In milliseconds. A page that is busy answers late.
+const MAX_KEY_DELAY: u32 = 60_000;
 
 /// WebKit never sets both. It writes the hints anew when the page reports a text field with the
 /// cursor, and drops every text that comes before that.
@@ -141,8 +145,12 @@ impl Typing {
     }
 
     fn insert(self: Rc<Self>, purpose: InputPurpose) {
-        let needs_seed =
-            self.typed == 0 && self.text.contains('\n') && purpose == InputPurpose::FreeForm;
+        let is_plain = purpose == InputPurpose::FreeForm;
+        if self.typed > 0 && !is_plain {
+            // The page has moved the cursor. `;;` was typed into a plain field.
+            return self.end(false);
+        }
+        let needs_seed = self.typed == 0 && self.text.contains('\n') && is_plain;
         if !needs_seed {
             let typed = self.typed;
             return self.replace(typed);
@@ -168,5 +176,95 @@ impl Typing {
 fn commit(view: &WebView, text: &str) {
     if let Some(context) = view.input_method_context() {
         context.emit_by_name::<()>("committed", &[&text]);
+    }
+}
+
+/// Calls `on_trigger` when the user types `;;` into a text field of the page. Only the input method
+/// reports what is typed, so that nothing a page does by itself can look like it.
+pub fn watch_trigger(view: &WebView, on_trigger: impl Fn() + 'static) {
+    let Some(context) = view.input_method_context() else {
+        return;
+    };
+    let trigger = Rc::new(RefCell::new(InlineTrigger::default()));
+    view.connect_event({
+        let (trigger, last_key) = (Rc::clone(&trigger), Cell::new(0));
+        move |_, event| {
+            if moves_cursor(event, &last_key) {
+                trigger.borrow_mut().interrupted();
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    view.connect_load_changed({
+        let trigger = Rc::clone(&trigger);
+        move |_, event| {
+            if event == LoadEvent::Committed {
+                trigger.borrow_mut().interrupted();
+            }
+        }
+    });
+    let view = view.downgrade();
+    context.connect_committed(move |context, text| {
+        if context.input_purpose() != InputPurpose::FreeForm {
+            return trigger.borrow_mut().interrupted();
+        }
+        let is_hit = trigger.borrow_mut().typed(text);
+        if is_hit && view.upgrade().is_some_and(|view| view.has_focus()) {
+            // At once, so that the next key goes to the list and not to the page.
+            on_trigger();
+        }
+    });
+}
+
+/// Whether the next character may come after another one than the last. `last_key` is the time of the
+/// last key press.
+fn moves_cursor(event: &gdk::Event, last_key: &Cell<u32>) -> bool {
+    use gdk::EventType::{ButtonPress, FocusChange, KeyPress, TouchBegin};
+    let key = match event.event_type() {
+        ButtonPress | FocusChange | TouchBegin => return true,
+        KeyPress => event.downcast_ref::<gdk::EventKey>(),
+        _ => None,
+    };
+    let Some(key) = key else {
+        return false;
+    };
+    if is_second_time(key.time(), last_key.get()) {
+        return false;
+    }
+    last_key.set(key.time());
+    // Some keyboards need them for a semicolon.
+    let is_shift = key.keyval().name().is_some_and(|name| {
+        name.starts_with("Shift_") || name.starts_with("ISO_Level") || name == "Mode_switch"
+    });
+    let has_text = key.keyval().to_unicode().is_some_and(|ch| !ch.is_control())
+        && !key.state().intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::MOD1_MASK);
+    !is_shift && !has_text
+}
+
+/// WebKit sends a key that the page did not use once more, with its old time and maybe after later
+/// keys. The clock starts again at 0 after 49 days.
+fn is_second_time(time: u32, last_key: u32) -> bool {
+    last_key.wrapping_sub(time) < MAX_KEY_DELAY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_that_comes_late_is_told_from_a_new_one() {
+        for (time, last_key, is_second) in [
+            (5000, 5000, true),
+            (4000, 5000, true),
+            (5001, 5000, false),
+            (1, 0, false),
+            (u32::MAX - 10, 5, true),
+            (5, u32::MAX - 10, false),
+            // The first key, or one after many days.
+            (3_000_000_000, 0, false),
+            (3_000_000_000, 5000, false),
+        ] {
+            assert_eq!(is_second_time(time, last_key), is_second, "{time} after {last_key}");
+        }
     }
 }

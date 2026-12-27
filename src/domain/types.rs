@@ -336,6 +336,8 @@ pub struct AppSettings {
     pub panel_open: bool,
     pub panel_page: PanelPage,
     pub show_done_todos: bool,
+    /// Typing `;;` in a service opens the list of snippets.
+    pub snippet_trigger: bool,
 }
 
 /// What the side panel shows.
@@ -413,6 +415,7 @@ impl Default for AppSettings {
             panel_open: false,
             panel_page: PanelPage::default(),
             show_done_todos: false,
+            snippet_trigger: true,
         }
     }
 }
@@ -490,6 +493,7 @@ pub enum ShellCommand {
     NewTab,
     CloseTab,
     FocusAddress,
+    PickSnippet,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]

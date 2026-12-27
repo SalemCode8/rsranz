@@ -1481,6 +1481,7 @@ mod tests {
             panel_open: true,
             panel_page: PanelPage::Snippets,
             show_done_todos: true,
+            snippet_trigger: false,
             ..AppSettings::default()
         };
         let kept = sanitize_loaded_state(state.clone()).unwrap();
@@ -1498,6 +1499,7 @@ mod tests {
         let loaded: AppState = serde_json::from_value(previous).unwrap();
         assert!(loaded.settings.start_minimized);
         assert!(!loaded.settings.close_to_tray && !loaded.settings.minimize_to_tray);
+        assert!(loaded.settings.snippet_trigger);
     }
 
     #[test]
