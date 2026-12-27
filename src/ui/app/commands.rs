@@ -189,6 +189,7 @@ impl AppController {
             }
             // The snippet takes the place of the semicolons.
             target.typed = 2;
+            target.had_selection = false;
             PageBefore { link: c.page_to_link(), target: Some(target) }
         };
         Self::show_magic_bar(ctrl, "/", page);

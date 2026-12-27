@@ -8,7 +8,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use webkit2gtk::{
-    InputHints, InputMethodContext, InputMethodContextExt, InputPurpose, LoadEvent, WebView,
+    EditorStateExt, InputHints, InputMethodContext, InputMethodContextExt, InputPurpose, LoadEvent, WebView,
     WebViewExt,
 };
 
@@ -19,6 +19,8 @@ use crate::domain::snippets::InlineTrigger;
 /// How long a page may take to report a field.
 const MAX_WAIT: Duration = Duration::from_secs(2);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
+/// WebKit tells of a selection only with the next frame of the page.
+const FRAME: Duration = Duration::from_millis(50);
 /// In milliseconds. A page that is busy answers late.
 const MAX_KEY_DELAY: u32 = 60_000;
 
@@ -36,6 +38,7 @@ struct Typing {
     view: glib::WeakRef<WebView>,
     origin: Option<String>,
     typed: usize,
+    had_selection: bool,
     text: String,
     report: RefCell<Option<(InputMethodContext, glib::SignalHandlerId)>>,
     /// They watch the window of the page until the first key after the end.
@@ -53,11 +56,19 @@ struct Typing {
 /// Replaces the `typed` characters before the cursor of the page with `text`. `on_done(false)`:
 /// nothing was inserted. The page must be on screen and gets the keyboard, unless the user has gone on
 /// to something else by then. Nothing is inserted in that case, and `on_done` does not run.
-pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(bool) + 'static) {
+/// `had_selection` tells whether the text also replaces what is selected.
+pub fn type_into(
+    view: &WebView,
+    typed: usize,
+    had_selection: bool,
+    text: &str,
+    on_done: impl FnOnce(bool) + 'static,
+) {
     let typing = Rc::new(Typing {
         view: view.downgrade(),
         origin: origin(view),
         typed,
+        had_selection,
         text: text.to_string(),
         report: RefCell::default(),
         handlers: RefCell::default(),
@@ -80,6 +91,10 @@ pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(
         }
     });
     typing.start();
+}
+
+pub fn has_selected_text(view: &WebView) -> bool {
+    view.editor_state().is_some_and(|state| state.is_cut_available())
 }
 
 fn origin(view: &WebView) -> Option<String> {
@@ -217,7 +232,9 @@ impl Typing {
             let (typing, purpose) = (Rc::clone(&typing), context.input_purpose());
             typing.stop_listening();
             // WebKit is not ready before it has handled the whole report.
-            glib::idle_add_local_once(move || typing.insert(purpose));
+            glib::timeout_add_local_once(FRAME, move || {
+                typing.after_answer(move |typing| typing.insert(purpose));
+            });
         });
         self.report.replace(Some((context, handler)));
         if let Some(window) = window_of(&view) {
@@ -235,9 +252,15 @@ impl Typing {
     }
 
     fn insert(self: Rc<Self>, purpose: InputPurpose) {
+        let Some(view) = self.view() else {
+            return;
+        };
         let is_plain = purpose == InputPurpose::FreeForm;
-        if self.typed > 0 && !is_plain {
-            // The page has moved the cursor. `;;` was typed into a plain field.
+        // The page has moved the cursor. `;;` was typed into a plain field.
+        let is_other_field = self.typed > 0 && !is_plain;
+        // Some fields select all their text when they get the cursor.
+        let is_selected_by_page = has_selected_text(&view) && !self.had_selection;
+        if is_other_field || is_selected_by_page {
             return self.end(false);
         }
         let needs_seed = self.typed == 0 && self.text.contains('\n') && is_plain;
@@ -245,11 +268,9 @@ impl Typing {
             let typed = self.typed;
             return self.replace(typed);
         }
-        if let Some(view) = self.view() {
-            commit(&view, SEED);
-            self.is_seeded.set(true);
-            self.after_answer(|typing| typing.replace(SEED.len()));
-        }
+        commit(&view, SEED);
+        self.is_seeded.set(true);
+        self.after_answer(|typing| typing.replace(SEED.len()));
     }
 
     /// Some editors lose text if the characters are deleted first.

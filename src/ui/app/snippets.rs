@@ -15,7 +15,7 @@ use crate::ui::dialogs::open_question_dialog;
 use crate::ui::snippets::{
     open_fill_dialog, open_snippet_dialog, SnippetAction, SnippetDialogAction,
 };
-use crate::ui::webviews::type_into;
+use crate::ui::webviews::{has_selected_text, type_into};
 
 /// The page that gets a snippet. It is fixed before the user chooses one.
 #[derive(Clone)]
@@ -25,6 +25,8 @@ pub(super) struct SnippetTarget {
     origin: String,
     /// How many characters before the cursor the snippet replaces.
     pub(super) typed: usize,
+    /// Whether it also replaces what the user had selected.
+    pub(super) had_selection: bool,
 }
 
 impl SnippetTarget {
@@ -51,7 +53,8 @@ impl AppController {
         let view = self.page_in_use()?;
         let name = self.name_of(&self.pool.id_of(view)?)?;
         let origin = origin_of(&view.uri()?)?;
-        Some(SnippetTarget { view: view.downgrade(), name, origin, typed: 0 })
+        let had_selection = has_selected_text(view);
+        Some(SnippetTarget { view: view.downgrade(), name, origin, typed: 0, had_selection })
     }
 
     /// All snippets for the Magic Bar. The panel tells why there are none if reading them fails.
@@ -137,6 +140,7 @@ impl AppController {
             return Self::offer_copy(ctrl, reason, text, &target);
         }
         let (view, typed, typed_text) = (target.view(), target.typed, text.clone());
+        let had_selection = target.had_selection;
         let on_done = {
             let ctrl = Rc::clone(ctrl);
             move |is_done| {
@@ -145,14 +149,16 @@ impl AppController {
                 }
                 let name = &target.name;
                 let reason = match target.view() {
-                    Some(_) => format!("Click into a text field of {name} first."),
+                    Some(_) => format!(
+                        "Click into a text field of {name} first, or copy the text and paste it there."
+                    ),
                     None => format!("The page of {name} is gone or has moved to another site."),
                 };
                 Self::offer_copy(&ctrl, &reason, text, &target);
             }
         };
         match view {
-            Some(view) => type_into(&view, typed, &typed_text, on_done),
+            Some(view) => type_into(&view, typed, had_selection, &typed_text, on_done),
             None => on_done(false),
         }
     }
