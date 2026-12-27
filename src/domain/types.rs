@@ -344,14 +344,16 @@ pub struct AppSettings {
 pub enum PanelPage {
     #[default]
     Todos,
+    Snippets,
 }
 
 impl PanelPage {
-    pub const ALL: [Self; 1] = [Self::Todos];
+    pub const ALL: [Self; 2] = [Self::Todos, Self::Snippets];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Todos => "Todos",
+            Self::Snippets => "Snippets",
         }
     }
 }

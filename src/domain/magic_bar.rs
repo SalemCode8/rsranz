@@ -537,6 +537,19 @@ pub fn build_magic_bar_items(
             action: MagicBarAction::WriteTodo,
         },
         MagicBarItem {
+            id: "act:panel:snippets".to_string(),
+            group: MagicBarGroup::Actions,
+            title: PanelPage::Snippets.title().to_string(),
+            subtitle: "Your saved texts in the side panel".to_string(),
+            keywords: vec!["templates".to_string(), "replies".to_string(), "side panel".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: (state.settings.panel_page == PanelPage::Snippets).then(|| "F9".to_string()),
+            status_tag: None,
+            action: MagicBarAction::OpenPanel(PanelPage::Snippets),
+        },
+        MagicBarItem {
             id: "act:settings".to_string(),
             group: MagicBarGroup::Actions,
             title: "Settings".to_string(),
@@ -922,10 +935,12 @@ pub fn build_magic_bar_items(
             None
         };
 
+        // The list of all actions has each of them.
+        let max_items = if mode == MagicBarMode::Actions { usize::MAX } else { MAX_ITEMS };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         let mut push_item = |item: &MagicBarItem| {
-            if out.len() >= MAX_ITEMS || !seen.insert(item.id.clone()) {
+            if out.len() >= max_items || !seen.insert(item.id.clone()) {
                 return;
             }
             let allowed = match item.group {
@@ -1434,14 +1449,22 @@ mod tests {
     }
 
     #[test]
-    fn todos_are_found_by_name_and_with_the_key_of_the_panel() {
-        let state = AppState::initial_with_id(seq_id());
-        for query in ["todos", ">todos", "tasks", "side panel"] {
-            let res = build(&state, &HashMap::new(), &[], query);
-            let todos = MagicBarAction::OpenPanel(PanelPage::Todos);
-            let found = res.items.iter().find(|item| item.action == todos).expect(query);
-            assert_eq!(found.title, "Todos");
-            assert_eq!(found.shortcut.as_deref(), Some("F9"));
+    fn the_pages_of_the_panel_are_found_and_its_key_is_at_the_one_that_it_opens() {
+        let mut state = AppState::initial_with_id(seq_id());
+        for (page, queries) in [
+            (PanelPage::Todos, ["todos", ">todos", "tasks", "side panel"]),
+            (PanelPage::Snippets, ["snippets", ">snippets", "templates", "side panel"]),
+        ] {
+            for query in queries {
+                for last_page in PanelPage::ALL {
+                    state.settings.panel_page = last_page;
+                    let res = build(&state, &HashMap::new(), &[], query);
+                    let opens = MagicBarAction::OpenPanel(page);
+                    let found = res.items.iter().find(|item| item.action == opens).expect(query);
+                    assert_eq!(found.title, page.title());
+                    assert_eq!(found.shortcut.as_deref(), (page == last_page).then_some("F9"));
+                }
+            }
         }
     }
 
@@ -1449,8 +1472,9 @@ mod tests {
     fn the_list_of_all_actions_has_room_for_every_action() {
         let mut make_id = seq_id();
         let mut state = AppState::initial_with_id(&mut make_id);
-        let [mail, chat, ..] = ["Mail", "Chat", "Docs", "Code", "News"].map(|name| {
-            state.create_service(name, "a.example", None, "", "", true, &mut make_id).unwrap()
+        let [mail, chat, ..] = std::array::from_fn::<_, 15, _>(|number| {
+            let name = number.to_string();
+            state.create_service(&name, "a.example", None, "", "", true, &mut make_id).unwrap()
         });
         state.activate_service(&mail).unwrap();
         let shown = |state: &AppState| -> Vec<String> {
@@ -1463,6 +1487,7 @@ mod tests {
             }
             let shown = shown(&state);
             assert!(shown.contains(&"act:panel:todos".to_string()), "{shown:?}");
+            assert!(shown.contains(&"act:panel:snippets".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:write-todo".to_string()), "{shown:?}");
             // The last action of the list.
             assert!(shown.contains(&"act:edit-workspace".to_string()), "{shown:?}");

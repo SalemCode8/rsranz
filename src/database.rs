@@ -1,5 +1,6 @@
 //! The only place with SQL.
 
+mod snippets;
 mod todos;
 
 use std::fs;
@@ -17,7 +18,8 @@ use crate::persistence::unique_temp_path;
 const COPY_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Each step runs once. A step that was released never changes.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE todo_lists (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL
@@ -34,23 +36,34 @@ const MIGRATIONS: &[&str] = &["
         source_url TEXT
     ) STRICT;
     INSERT INTO todo_lists (name) VALUES ('Todos');
-"];
+",
+    "
+    CREATE TABLE snippets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL CHECK (name <> ''),
+        body TEXT NOT NULL CHECK (body <> '')
+    ) STRICT;
+",
+];
 
 /// The texts are for the user.
 #[derive(Debug, Error)]
 pub enum DatabaseError {
     #[error(
-        "These todos were saved by a newer version of Switchboard. \
+        "Your todos and snippets were saved by a newer version of Switchboard. \
          Update Switchboard to use them."
     )]
     Newer,
-    #[error("The file with your todos is damaged. Start Switchboard again to repair it.")]
+    #[error(
+        "The file with your todos and snippets is damaged. \
+         Start Switchboard again to repair it."
+    )]
     Damaged,
     #[error("Cannot save: the disk is full.")]
     DiskFull,
-    #[error("The file with your todos cannot be used: {0}")]
+    #[error("The file with your todos and snippets cannot be used: {0}")]
     Io(io::Error),
-    #[error("The file with your todos cannot be used: {0}")]
+    #[error("The file with your todos and snippets cannot be used: {0}")]
     Sqlite(rusqlite::Error),
 }
 
@@ -557,6 +570,27 @@ mod tests {
         let before = scratch.files();
         assert!(matches!(Database::open(&scratch.path()), Err(DatabaseError::Newer)));
         assert!(scratch.files() == before);
+    }
+
+    #[test]
+    fn a_file_of_the_first_version_keeps_its_todos() {
+        let scratch = Scratch::new();
+        for has_copy in [false, true] {
+            let first = Database::open_checked(&scratch.path(), &MIGRATIONS[..1]).unwrap();
+            assert!(first.snippets().is_err());
+            add(&first, 0..100);
+            drop(first);
+            if has_copy {
+                scratch.copy(COPY_AGE);
+                fs::write(scratch.path(), "damaged").unwrap();
+            }
+            let (database, recovered) = Database::open(&scratch.path()).unwrap();
+            assert_eq!(recovered.is_some(), has_copy);
+            assert_eq!(count(&database), 100);
+            assert_eq!(database.snippets().unwrap(), []);
+            drop(database);
+            fs::remove_file(scratch.path()).unwrap();
+        }
     }
 
     #[test]

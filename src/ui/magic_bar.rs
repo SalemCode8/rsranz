@@ -389,6 +389,7 @@ fn build_item_icon(
         MagicBarAction::OpenSettings => Icon::Settings,
         MagicBarAction::OpenDownloads => Icon::Download,
         MagicBarAction::OpenPanel(PanelPage::Todos) | MagicBarAction::ShowTodo(_) => Icon::Todo,
+        MagicBarAction::OpenPanel(PanelPage::Snippets) => Icon::Snippet,
         MagicBarAction::AddTodo { linked: true, .. } => Icon::Globe,
         MagicBarAction::AddTodo { .. } | MagicBarAction::WriteTodo => Icon::Plus,
         MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,

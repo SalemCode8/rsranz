@@ -6,6 +6,7 @@ pub mod mini_window;
 pub mod notification;
 pub mod permissions;
 pub mod quiet;
+pub mod snippets;
 pub mod state;
 pub mod tabs;
 pub mod todos;

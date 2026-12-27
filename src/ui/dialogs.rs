@@ -419,7 +419,29 @@ pub fn open_todo_dialog(
     title.grab_focus();
 }
 
-fn field_column(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
+/// For more than one line. Tab leaves it.
+pub fn text_field(text: &str, height: i32) -> (gtk::ScrolledWindow, gtk::TextView) {
+    let field = gtk::TextView::new();
+    field.set_accepts_tab(false);
+    if let Some(buffer) = field.buffer() {
+        buffer.set_text(text);
+    }
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_min_content_height(height);
+    scroll.style_context().add_class("code-field");
+    scroll.add(&field);
+    (scroll, field)
+}
+
+pub fn text_in(field: &gtk::TextView) -> String {
+    let text = field.buffer().and_then(|buffer| {
+        let (start, end) = buffer.bounds();
+        buffer.text(&start, &end, true)
+    });
+    text.map(String::from).unwrap_or_default()
+}
+
+pub fn field_column(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let label = gtk::Label::new(Some(title));
     label.set_halign(gtk::Align::Start);
@@ -429,7 +451,7 @@ fn field_column(title: &str, field: &impl IsA<gtk::Widget>) -> gtk::Box {
     column
 }
 
-fn note(text: &str) -> gtk::Label {
+pub fn note(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
     label.set_xalign(0.0);
     label.set_line_wrap(true);
@@ -542,17 +564,9 @@ impl OptionFields {
         page.pack_start(&agent_column, false, false, 0);
 
         let add_code = |title: &str, tooltip: &str, code: &str, warning: Option<&str>| {
-            let text = gtk::TextView::new();
+            let (scroll, text) = text_field(code, 76);
             text.set_monospace(true);
-            text.set_accepts_tab(false);
             text.set_tooltip_text(Some(tooltip));
-            if let Some(buffer) = text.buffer() {
-                buffer.set_text(code);
-            }
-            let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-            scroll.set_min_content_height(76);
-            scroll.style_context().add_class("code-field");
-            scroll.add(&text);
             let column = field_column(title, &text);
             if let Some(warning) = warning {
                 column.pack_start(&note(warning), false, false, 0);
@@ -587,21 +601,14 @@ impl OptionFields {
     }
 
     fn read(&self) -> ServiceOptions {
-        let code = |view: &gtk::TextView| {
-            let text = view.buffer().and_then(|buffer| {
-                let (start, end) = buffer.bounds();
-                buffer.text(&start, &end, true)
-            });
-            text.map(|text| text.to_string()).unwrap_or_default()
-        };
         ServiceOptions {
             enabled: self.enabled.is_active(),
             notifications: self.notifications.is_active(),
             show_unread_count: self.show_unread_count.is_active(),
             show_activity_dot: self.show_activity_dot.is_active(),
             user_agent: self.user_agent.text().to_string(),
-            custom_css: code(&self.custom_css),
-            custom_js: code(&self.custom_js),
+            custom_css: text_in(&self.custom_css),
+            custom_js: text_in(&self.custom_js),
             permissions: self.permissions.borrow().clone(),
             ..ServiceOptions::default()
         }

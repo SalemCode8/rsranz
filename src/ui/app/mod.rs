@@ -12,6 +12,7 @@ mod permissions;
 mod quiet;
 mod rail;
 mod rail_drag;
+mod snippets;
 mod stage;
 mod tabs;
 mod todos;
@@ -36,6 +37,7 @@ use crate::persistence::StateStore;
 use crate::platform::tray::Tray;
 use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::panel::SidePanel;
+use crate::ui::snippets::SnippetsPage;
 use crate::ui::todos::TodosPage;
 use crate::ui::webviews::{
     match_shell_shortcut, PageEvent, WebViewCallbacks, WebViewPool, FIND_HOST_CLASS,
@@ -110,6 +112,7 @@ pub struct AppController {
     downloads: downloads::Downloads,
     panel: Rc<SidePanel>,
     todos: Rc<TodosPage>,
+    snippets: Rc<SnippetsPage>,
     /// The number of overdue todos on the button of the panel, and the day when it was put there.
     overdue: Option<(String, i64)>,
     /// Opened when it is needed first.
@@ -275,7 +278,16 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             }
         }))
     };
-    let panel = Rc::new(SidePanel::new(&[(PanelPage::Todos, &todos.root)]));
+    let snippets = {
+        let holder = Rc::clone(&weak_holder);
+        Rc::new(SnippetsPage::new(move |action| {
+            if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                AppController::run_snippet_action(&rc, action);
+            }
+        }))
+    };
+    let pages = [(PanelPage::Todos, &todos.root), (PanelPage::Snippets, &snippets.root)];
+    let panel = Rc::new(SidePanel::new(&pages));
 
     // Right main column: whisper-thin 36px header strip + stage.
     let main_col = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -471,6 +483,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         downloads,
         panel,
         todos,
+        snippets,
         overdue: None,
         database: None,
         has_newer_todos: false,

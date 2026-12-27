@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk::{atk, glib};
 
 use crate::domain::types::PanelPage;
-use crate::ui::downloads::set_shown;
+use crate::ui::downloads::{set_shown, small_label};
 use crate::ui::icons::{icon_button, Icon};
 
 const WIDTH: i32 = 320;
@@ -35,6 +35,38 @@ pub fn tool_button(icon: Icon, name: &str) -> gtk::Button {
     button
 }
 
+/// Shows what went wrong on a page. It stays hidden until then.
+pub fn error_note() -> gtk::Label {
+    let note = small_label("");
+    note.style_context().remove_class("header-subtitle");
+    note.style_context().add_class("error-banner");
+    set_shown(&note, false);
+    note
+}
+
+/// What a page shows while there is nothing in its list. It stays hidden until then.
+pub fn empty_note(title: &str, hint: &str) -> gtk::Box {
+    let note = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    note.style_context().add_class("downloads-empty");
+    let title = gtk::Label::new(Some(title));
+    title.set_xalign(0.0);
+    title.style_context().add_class("header-title");
+    note.pack_start(&title, false, false, 0);
+    note.pack_start(&small_label(hint), false, false, 0);
+    note.show_all();
+    set_shown(&note, false);
+    note
+}
+
+/// A list that scrolls to the row that the keyboard reaches.
+pub fn list_scroller(list: &gtk::Box) -> gtk::ScrolledWindow {
+    let scrolled = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    list.set_focus_vadjustment(&scrolled.vadjustment());
+    scrolled.add(list);
+    scrolled
+}
+
 impl SidePanel {
     /// The first widget of a page that takes the keyboard is where the user starts.
     pub fn new(pages: &[(PanelPage, &gtk::Box)]) -> Self {
@@ -54,16 +86,9 @@ impl SidePanel {
 
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         top.style_context().add_class("panel-top");
-        if let [(page, _)] = pages {
-            let title = gtk::Label::new(Some(page.title()));
-            title.set_xalign(0.0);
-            title.style_context().add_class("header-title");
-            top.pack_start(&title, true, true, 0);
-        } else {
-            let switcher = gtk::StackSwitcher::new();
-            switcher.set_stack(Some(&stack));
-            top.pack_start(&switcher, true, true, 0);
-        }
+        let switcher = gtk::StackSwitcher::new();
+        switcher.set_stack(Some(&stack));
+        top.pack_start(&switcher, false, false, 0);
         let close_btn = tool_button(Icon::Close, "Close the side panel (F9)");
         top.pack_end(&close_btn, false, false, 0);
         root.pack_start(&top, false, false, 0);

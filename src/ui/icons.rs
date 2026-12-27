@@ -42,6 +42,7 @@ pub enum Icon {
     Download,
     Panel,
     Todo,
+    Snippet,
     Home,
     Briefcase,
     Code,
@@ -345,6 +346,13 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
             cr.move_to(8.0, 12.2);
             cr.line_to(11.0, 15.2);
             cr.line_to(16.2, 9.0);
+        }
+        Icon::Snippet => {
+            rounded_rect(cr, 4.5, 3.5, 15.0, 17.0, 2.5);
+            for (y, end) in [(8.5, 15.5), (12.0, 15.5), (15.5, 12.5)] {
+                cr.move_to(8.5, y);
+                cr.line_to(end, y);
+            }
         }
         Icon::Home => {
             cr.move_to(3.5, 10.5);

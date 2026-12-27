@@ -13,7 +13,7 @@ use crate::ui::drag::{
     use_as_drag_icon,
 };
 use crate::ui::icons::{build_icon, icon_row_button, Icon};
-use crate::ui::panel::{set_name, tool_button};
+use crate::ui::panel::{empty_note, error_note, list_scroller, set_name, tool_button};
 use crate::ui::popover::{attach_popover, close_and_run, popover_heading};
 use crate::ui::webviews::ViewId;
 
@@ -481,20 +481,11 @@ impl TodosPage {
         bar.pack_start(&list_btn, false, false, 0);
         root.pack_start(&bar, false, false, 0);
 
-        let notice = small_label("");
-        notice.style_context().remove_class("header-subtitle");
-        notice.style_context().add_class("error-banner");
+        let notice = error_note();
         // At the bottom it does not move the rows.
         root.pack_end(&notice, false, false, 0);
 
-        let empty = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        empty.style_context().add_class("downloads-empty");
-        let empty_title = gtk::Label::new(Some("No todos yet"));
-        empty_title.set_xalign(0.0);
-        empty_title.style_context().add_class("header-title");
-        empty.pack_start(&empty_title, false, false, 0);
-        let hint = small_label("Write one above and press Enter.");
-        empty.pack_start(&hint, false, false, 0);
+        let empty = empty_note("No todos yet", "Write one above and press Enter.");
         root.pack_start(&empty, false, false, 0);
 
         let done_btn = gtk::Button::new();
@@ -516,25 +507,15 @@ impl TodosPage {
         let open = gtk::Box::new(gtk::Orientation::Vertical, 0);
         todos.pack_start(&open, false, false, 0);
         todos.pack_start(&done_btn, false, false, 0);
-        let scrolled = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        // Scrolls to the row that the keyboard reaches.
+        let scrolled = list_scroller(&todos);
         let adjustment = scrolled.vadjustment();
-        todos.set_focus_vadjustment(&adjustment);
-        scrolled.add(&todos);
         let (rows, dragged) = (Rc::default(), Rc::default());
         accept_todos(&todos, &open, adjustment.clone(), &rows, &dragged);
         root.pack_start(&scrolled, true, true, 0);
 
         root.show_all();
-        for widget in [
-            notice.upcast_ref::<gtk::Widget>(),
-            link_label.upcast_ref(),
-            empty.upcast_ref(),
-            done_btn.upcast_ref(),
-        ] {
-            set_shown(widget, false);
-        }
+        set_shown(&link_label, false);
+        set_shown(&done_btn, false);
         Self {
             root,
             list,

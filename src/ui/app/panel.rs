@@ -155,6 +155,7 @@ impl AppController {
         if panel.is_open() {
             match panel.page() {
                 PanelPage::Todos => Self::show_todos(ctrl),
+                PanelPage::Snippets => Self::show_snippets(ctrl),
             }
         }
     }

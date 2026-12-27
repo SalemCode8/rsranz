@@ -32,14 +32,14 @@ fn wall_clock_now() -> String {
 
 fn recovery_text(recovered: &Recovered) -> String {
     let Recovered::FromCopy(time) = recovered else {
-        return "The file with your todos was damaged and there is no copy. \
+        return "The file with your todos and snippets was damaged and there is no copy. \
                 The damaged file was kept."
             .to_string();
     };
     let unix = time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let day = glib::DateTime::from_unix_local(unix).and_then(|day| day.format("%-d %B"));
     let day = day.map_or("an earlier day".to_string(), String::from);
-    format!("The file with your todos was damaged. This is the copy from {day}.")
+    format!("The file with your todos and snippets was damaged. This is the copy from {day}.")
 }
 
 fn list_question(todos: usize) -> String {
@@ -61,12 +61,15 @@ impl AppController {
                 self.has_newer_todos = matches!(opened, Err(DatabaseError::Newer));
                 let (database, recovered) = opened.map_err(|err| err.to_string())?;
                 if let Some(recovered) = &recovered {
-                    self.todos.say(Some(&recovery_text(recovered)));
+                    let text = recovery_text(recovered);
+                    self.todos.say(Some(&text));
+                    self.snippets.say(Some(&text));
                     // The reminders open the file, too, and the next start knows nothing of this.
                     let weak = self.self_ref.as_ref().map(Rc::downgrade);
                     glib::idle_add_local_once(move || {
                         if let Some(ctrl) = weak.and_then(|weak| weak.upgrade()) {
-                            Self::show_panel(&ctrl, PanelPage::Todos);
+                            let page = ctrl.borrow().panel.page();
+                            Self::show_panel(&ctrl, page);
                         }
                     });
                 }
@@ -74,7 +77,7 @@ impl AppController {
                     let path = path.clone();
                     drop(gio::spawn_blocking(move || {
                         if let Err(err) = Database::copy_if_old(&path, recovered.as_ref()) {
-                            let _ = writeln!(std::io::stderr(), "Could not copy the todos: {err}");
+                            let _ = writeln!(std::io::stderr(), "Could not copy the database: {err}");
                         }
                     }));
                 };
@@ -90,7 +93,7 @@ impl AppController {
         Ok(self.database.insert(database))
     }
 
-    fn with_database<T>(
+    pub(super) fn with_database<T>(
         &mut self,
         run: impl FnOnce(&mut Database) -> Result<T, DatabaseError>,
     ) -> Result<T, String> {
@@ -165,7 +168,7 @@ impl AppController {
         });
     }
 
-    /// `None` after the app shut down, when the file with the todos must stay closed.
+    /// `None` after the app shut down, when the database must stay closed.
     fn while_running(ctrl: &Weak<RefCell<Self>>) -> Option<Rc<RefCell<Self>>> {
         ctrl.upgrade().filter(|ctrl| ctrl.borrow().self_ref.is_some())
     }
@@ -466,7 +469,10 @@ mod tests {
         let day = glib::DateTime::from_local(2026, 12, 25, 12, 0, 0.0).unwrap();
         let time = UNIX_EPOCH + std::time::Duration::from_secs(day.to_unix() as u64);
         let text = recovery_text(&Recovered::FromCopy(time));
-        assert_eq!(text, "The file with your todos was damaged. This is the copy from 25 December.");
+        assert_eq!(
+            text,
+            "The file with your todos and snippets was damaged. This is the copy from 25 December."
+        );
         assert!(recovery_text(&Recovered::Empty).ends_with("The damaged file was kept."));
     }
 }

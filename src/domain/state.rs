@@ -961,7 +961,7 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
 mod tests {
     use super::*;
     use crate::domain::types::{
-        BrowserTab, LinkTarget, PermissionKind, SitePermission, ZOOM_MAX_PERCENT,
+        BrowserTab, LinkTarget, PanelPage, PermissionKind, SitePermission, ZOOM_MAX_PERCENT,
     };
 
     fn seq_id() -> impl FnMut() -> String {
@@ -1479,6 +1479,7 @@ mod tests {
             do_not_disturb_until: Some(1_800_000_000),
             refused_links: vec!["tg".to_string()],
             panel_open: true,
+            panel_page: PanelPage::Snippets,
             show_done_todos: true,
             ..AppSettings::default()
         };

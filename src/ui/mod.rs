@@ -10,6 +10,7 @@ pub mod panel;
 pub mod popover;
 pub mod preview;
 pub mod settings;
+pub mod snippets;
 pub mod todos;
 pub mod unread;
 pub mod webviews;
