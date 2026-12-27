@@ -303,10 +303,12 @@ impl AppController {
         }
     }
 
-    /// The page with the keyboard, or the one that had it before the panel. A split view shows two.
+    /// The page with the keyboard, or the one that had it before the panel or the downloads. A split
+    /// view shows two.
     pub(super) fn page_in_use(&self) -> Option<&WebView> {
         let focus = match self.window.focused_widget() {
             Some(focus) if self.panel.holds(&focus) => self.panel.focus_before.upgrade(),
+            Some(focus) if self.is_in_downloads(&focus) => self.downloads.focus_before.upgrade(),
             focus => focus,
         };
         let is_shown = |view: &&WebView| view.is_mapped() && !self.is_under_peek(view.upcast_ref());

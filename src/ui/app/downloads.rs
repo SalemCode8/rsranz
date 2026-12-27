@@ -110,7 +110,7 @@ pub(super) struct Downloads {
     unseen: Vec<String>,
     ticking: bool,
     started: Instant,
-    focus_before: glib::WeakRef<gtk::Widget>,
+    pub(super) focus_before: glib::WeakRef<gtk::Widget>,
 }
 
 impl Downloads {
