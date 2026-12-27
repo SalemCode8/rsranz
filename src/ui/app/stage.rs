@@ -125,6 +125,9 @@ impl AppController {
                 let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
                 paned.pack1(&p_view, true, false);
                 paned.pack2(&s_view, true, false);
+                // Otherwise GTK goes to the narrower side first.
+                #[allow(deprecated)]
+                paned.set_focus_chain(&[p_view.clone().upcast(), s_view.clone().upcast()]);
 
                 let ratio = self.state.split.ratio;
                 let position = move |width: i32| (f64::from(width) * ratio) as i32;
