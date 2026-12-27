@@ -238,12 +238,14 @@ pub fn open_magic_bar(
     }
 
     let activate_selected = {
-        let listbox = listbox.clone();
+        // Weak, because a signal of the list runs this.
+        let listbox = listbox.downgrade();
         let items_ref = Rc::clone(&items_ref);
         let on_execute = Rc::clone(&on_execute);
         let win_weak = win.downgrade();
         move |row_index: Option<i32>| {
-            let Some(idx) = row_index.or_else(|| listbox.selected_row().map(|r| r.index())) else {
+            let selected = || listbox.upgrade()?.selected_row().map(|row| row.index());
+            let Some(idx) = row_index.or_else(selected) else {
                 return;
             };
             // The bar closes later, and a second Enter must not run the item again.
