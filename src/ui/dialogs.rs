@@ -388,8 +388,17 @@ pub fn open_todo_dialog(
         }
     });
     delete_btn.connect_clicked({
-        let (finish, id) = (Rc::clone(&finish), todo.id);
-        move |_| finish(TodoDialogAction::Delete(id))
+        let (dialog, finish, id) = (dialog.downgrade(), Rc::clone(&finish), todo.id);
+        move |_| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
+            let finish = Rc::clone(&finish);
+            let (title, message) = ("Delete this todo?", "This cannot be undone.");
+            open_confirm_dialog(dialog.upcast_ref(), title, message, "Delete todo", move || {
+                finish(TodoDialogAction::Delete(id));
+            });
+        }
     });
     save_btn.connect_clicked({
         let title = title.clone();
