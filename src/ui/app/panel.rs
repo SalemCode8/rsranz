@@ -70,9 +70,10 @@ impl AppController {
 
     /// Gives the keyboard to the page of the panel. Only the user opens it, never a web page.
     pub(super) fn open_panel(ctrl: &Rc<RefCell<Self>>, page: PanelPage) {
-        let (window, panel, web_page) = {
+        let (window, panel, translation, web_page) = {
             let c = ctrl.borrow();
-            (c.window.clone(), Rc::clone(&c.panel), c.page_with_keyboard().cloned())
+            let web_page = c.page_with_keyboard().cloned();
+            (c.window.clone(), Rc::clone(&c.panel), Rc::clone(&c.translation), web_page)
         };
         // In a hidden window the downloads do not count as open.
         if !window.is_active() {
@@ -83,6 +84,9 @@ impl AppController {
         let is_elsewhere = |view: &WebView| view.toplevel().as_ref() != Some(window.upcast_ref());
         if let Some(view) = web_page.filter(is_elsewhere) {
             panel.focus_before.set(Some(view.upcast_ref()));
+        }
+        if page == PanelPage::Translate {
+            return translation.take_keyboard();
         }
         let shown = panel.stack.visible_child();
         if !shown.is_some_and(|shown| shown.child_focus(gtk::DirectionType::TabForward)) {

@@ -224,17 +224,28 @@ impl TranslationPage {
 
     /// `destination` is the server that gets the text, if a service is set up.
     pub fn show(&self, destination: Option<&str>, (code, _): Language) {
-        let was_missing = self.set_up_btn.is_focus();
+        let window = self.root.toplevel().and_downcast::<gtk::Window>();
+        let focus = window.and_then(|window| window.focused_widget());
+        let had_keyboard = focus.is_some_and(|focus| focus.is_ancestor(&self.root));
+        let is_other = self.form.is_visible() != destination.is_some();
         self.missing.set_visible(destination.is_none());
         self.form.set_visible(destination.is_some());
-        if was_missing && destination.is_some() {
-            self.text.grab_focus();
+        if had_keyboard && is_other {
+            self.take_keyboard();
         }
         let destination = destination.unwrap_or_default();
         self.destination.set_text(&format!("Sends the text to {destination}"));
         self.language.set(code);
         let index = LANGUAGES.iter().position(|(known, _)| *known == code);
         self.languages.set_active(index.map(|index| index as u32));
+    }
+
+    pub fn take_keyboard(&self) {
+        if self.form.is_visible() {
+            self.text.grab_focus();
+        } else {
+            self.set_up_btn.grab_focus();
+        }
     }
 
     /// Shows what went wrong, until the next translation.
@@ -306,16 +317,19 @@ impl TranslationPage {
     }
 
     fn show_job(&self, is_busy: bool) {
-        let had_keyboard = self.translate_btn.has_focus() || self.cancel_btn.has_focus();
+        let had_keyboard = self.translate_btn.is_focus() || self.cancel_btn.is_focus();
         self.cancel_btn.set_visible(is_busy);
         self.spinner.set_visible(is_busy);
         self.spinner.set_active(is_busy);
         let has_text = !text_in(&self.text).trim().is_empty();
         self.translate_btn.set_visible(!is_busy);
         self.translate_btn.set_sensitive(!is_busy && has_text);
-        if had_keyboard {
-            let next = if is_busy { &self.cancel_btn } else { &self.translate_btn };
-            next.grab_focus();
+        if had_keyboard && is_busy {
+            self.cancel_btn.grab_focus();
+        } else if had_keyboard && has_text {
+            self.translate_btn.grab_focus();
+        } else if had_keyboard {
+            self.text.grab_focus();
         }
     }
 }
