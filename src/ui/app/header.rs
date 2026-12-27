@@ -6,6 +6,7 @@ use super::AppController;
 use crate::domain::types::{ServiceItem, ShellCommand, ThemeMode};
 use crate::ui::favicon::{build_color_dot, build_favicon_area};
 use crate::ui::icons::{build_colored_icon, build_icon, icon_button, workspace_icon, Icon};
+use crate::ui::popover::popover_at;
 
 /// Below this width the buttons have only icons, so that the names of pages fit beside them.
 const NARROW_WIDTH: i32 = 1100;
@@ -303,7 +304,7 @@ impl AppController {
                 let primary_name = service.name.clone();
                 let is_dark = self.state.theme == ThemeMode::Dark;
                 split_btn.connect_clicked(move |anchor| {
-                    let pop = gtk::Popover::new(Some(anchor));
+                    let pop = popover_at(anchor);
                     if is_dark {
                         pop.style_context().add_class("theme-dark");
                     }

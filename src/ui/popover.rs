@@ -25,6 +25,20 @@ pub fn attach_popover(button: &gtk::Button, fill: impl Fn(&gtk::Popover, &gtk::B
     });
 }
 
+/// A popover for a button that can be built anew while it is open.
+pub fn popover_at(button: &gtk::Button) -> gtk::Popover {
+    let pop = gtk::Popover::new(Some(button));
+    let weak = pop.downgrade();
+    // Otherwise GTK uses it after it was freed, once the window gets the keyboard back. When the button
+    // is destroyed, it has already left the window, and this has no effect any more.
+    button.connect_unmap(move |_| {
+        if let Some(pop) = weak.upgrade() {
+            pop.set_modal(false);
+        }
+    });
+    pop
+}
+
 pub fn popover_heading(text: &str) -> gtk::Label {
     let heading = gtk::Label::new(Some(text));
     heading.set_halign(gtk::Align::Start);

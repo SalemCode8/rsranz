@@ -12,6 +12,7 @@ use crate::ui::favicon::{apply_inline_css, build_favicon_area, sanitize_css_colo
 use crate::ui::icons::{
     build_colored_icon, build_icon, build_workspace_badge, icon_row_button, workspace_icon, Icon,
 };
+use crate::ui::popover::popover_at;
 
 /// Opens the menu on a right click, the Menu key and Shift+F10.
 pub(super) fn connect_context_menu(button: &gtk::Button, open: impl Fn(&gtk::Button) + 'static) {
@@ -130,7 +131,7 @@ impl AppController {
         let is_dark = self.state.theme == ThemeMode::Dark;
         let position = self.popover_position();
         btn.connect_clicked(move |anchor| {
-            let pop = gtk::Popover::new(Some(anchor));
+            let pop = popover_at(anchor);
             if is_dark {
                 pop.style_context().add_class("theme-dark");
             }
