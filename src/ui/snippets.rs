@@ -14,6 +14,8 @@ use crate::ui::icons::{icon_row_button, Icon};
 use crate::ui::panel::{empty_note, error_note, list_scroller, set_name};
 use crate::ui::todos::double_click_time;
 
+const MAX_WORD: usize = 5000;
+
 pub enum SnippetAction {
     New,
     Edit(String),
@@ -221,6 +223,14 @@ fn new_dialog(parent: &gtk::Window, title: &str) -> (gtk::Dialog, gtk::Box) {
     (dialog, body)
 }
 
+/// Between words, unless there is a very long one, such as an image in an address. GTK would then need
+/// about a second for each key.
+fn wrap_text(text: &gtk::TextView) {
+    let has_long_word = text_in(text).split_whitespace().any(|word| word.len() > MAX_WORD);
+    let mode = if has_long_word { gtk::WrapMode::Char } else { gtk::WrapMode::WordChar };
+    text.set_wrap_mode(mode);
+}
+
 pub enum SnippetDialogAction<'a> {
     Save(&'a Snippet),
     Delete(&'a str),
@@ -246,7 +256,15 @@ pub fn open_snippet_dialog(
     body.pack_start(&column, false, false, 0);
 
     let (scroll, text) = text_field(&snippet.body, 150);
-    text.set_wrap_mode(gtk::WrapMode::WordChar);
+    wrap_text(&text);
+    if let Some(buffer) = text.buffer() {
+        let text = text.downgrade();
+        buffer.connect_changed(move |_| {
+            if let Some(text) = text.upgrade() {
+                wrap_text(&text);
+            }
+        });
+    }
     let column = field_column("Text", &text);
     column.pack_start(&scroll, false, false, 0);
     let help = "{{date}} and {{clipboard}} fill themselves in. \
