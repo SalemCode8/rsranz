@@ -64,7 +64,12 @@ pub struct Template(Vec<Part>);
 
 impl Template {
     pub fn parse(body: &str) -> Self {
-        let is_name = |ch: char| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '-');
+        // Words of many languages have signs that are no letters.
+        let is_name = |ch: char| match ch {
+            ' ' | '_' | '-' | '\'' => true,
+            _ if ch.is_ascii() => ch.is_ascii_alphanumeric(),
+            _ => !ch.is_control(),
+        };
         let mut parts = Vec::new();
         let mut text = String::new();
         let mut rest = body;
@@ -191,10 +196,22 @@ mod tests {
     }
 
     #[test]
+    fn a_name_can_be_written_in_any_language() {
+        for name in [
+            "नाम", "ग्राहक", "ชื่อ", "preno\u{301}m", "customer's name", "l’adresse", "نام\u{200c}ها", "👋🏽",
+        ] {
+            let body = format!("a {{{{ {name} }}}} b");
+            assert_eq!(Template::parse(&body).questions(), [name]);
+            assert_eq!(fill(&body, &[(name, "Ann")]), "a Ann b");
+        }
+    }
+
+    #[test]
     fn what_is_no_name_stays_as_it_is() {
         for body in [
             "{{}}", "{{ }}", "{{name", "{{name}", "{name}}", "{{ user.name }}", "{{#if}}",
-            "{{a\nb}}", "{{", "}}", "{ {name}}", "{{name} }", "{{{{", "👋{{👋}}",
+            "{{a\nb}}", "{{", "}}", "{ {name}}", "{{name} }", "{{{{", "👋{{👋.}}",
+            "{{/if}}", "{{a|b}}", "{{a\u{85}b}}",
         ] {
             assert_eq!(Template::parse(body).questions(), Vec::<String>::new(), "{body}");
             assert_eq!(fill(body, &[]), body);
