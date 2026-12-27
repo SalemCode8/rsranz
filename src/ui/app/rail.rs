@@ -339,6 +339,8 @@ impl AppController {
                 let svc_id = service.id.clone();
                 tile.connect_clicked(move |_| {
                     let mut c = ctrl.borrow_mut();
+                    // The user has left the page that had the keyboard. A split view keeps it on screen.
+                    c.panel.focus_before.set(gtk::Widget::NONE);
                     let _ = c.state.activate_service(&svc_id);
                     c.save_and_render();
                     if c.state.is_popped_out(&svc_id) {
