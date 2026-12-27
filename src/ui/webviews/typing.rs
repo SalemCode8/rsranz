@@ -16,6 +16,7 @@ use super::{give_keyboard, match_shell_shortcut};
 use crate::domain::permissions::origin_of;
 use crate::domain::snippets::InlineTrigger;
 
+/// How long a page may take to report a field.
 const MAX_WAIT: Duration = Duration::from_secs(2);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 /// In milliseconds. A page that is busy answers late.
@@ -44,6 +45,7 @@ struct Typing {
     has_press: Cell<bool>,
     /// The keys that the user has pressed since then.
     held: RefCell<Vec<gdk::EventKey>>,
+    is_seeded: Cell<bool>,
     /// `None` once the end is known. Steps that come later do nothing.
     on_done: RefCell<Option<OnDone>>,
 }
@@ -62,6 +64,7 @@ pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(
         was_active: Cell::default(),
         has_press: Cell::default(),
         held: RefCell::default(),
+        is_seeded: Cell::default(),
         on_done: RefCell::new(Some(Box::new(on_done))),
     });
     if let Some(window) = window_of(view) {
@@ -69,7 +72,12 @@ pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(
     }
     glib::timeout_add_local_once(MAX_WAIT, {
         let typing = Rc::clone(&typing);
-        move || typing.end(false)
+        move || {
+            // The page has taken a part, so that the rest must follow however long it needs.
+            if !typing.is_seeded.get() {
+                typing.end(false);
+            }
+        }
     });
     typing.start();
 }
@@ -239,6 +247,7 @@ impl Typing {
         }
         if let Some(view) = self.view() {
             commit(&view, SEED);
+            self.is_seeded.set(true);
             self.after_answer(|typing| typing.replace(SEED.len()));
         }
     }
