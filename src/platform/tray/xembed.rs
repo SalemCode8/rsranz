@@ -89,6 +89,9 @@ impl XembedIcon {
         // the GtkStatusIcon still points to it.
         for toplevel in gtk::Window::list_toplevels() {
             if toplevel.type_().name() == "GtkTrayIcon" {
+                // GTK goes on calling it after its end if the panel uses one window both to manage and to
+                // hold the icons, so its memory must stay. It is small, and there is one for each new icon.
+                std::mem::forget(toplevel.clone());
                 let events = Arc::clone(queue);
                 toplevel.connect_destroy_event(move |toplevel, _| {
                     toplevel.unrealize();
