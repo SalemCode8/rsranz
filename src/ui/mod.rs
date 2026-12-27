@@ -12,5 +12,6 @@ pub mod preview;
 pub mod settings;
 pub mod snippets;
 pub mod todos;
+pub mod translation;
 pub mod unread;
 pub mod webviews;

@@ -338,6 +338,31 @@ pub struct AppSettings {
     pub show_done_todos: bool,
     /// Typing `;;` in a service opens the list of snippets.
     pub snippet_trigger: bool,
+    #[serde(deserialize_with = "readable_fields")]
+    pub translation: TranslationSettings,
+}
+
+/// The service that translates text. Its key is only in the password store of the desktop.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranslationSettings {
+    pub provider: Option<Provider>,
+    pub address: String,
+    pub model: String,
+    /// The code of the language to translate into. Empty for that of the system.
+    pub language: String,
+    /// Without a key the password store is never opened.
+    pub has_key: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    LibreTranslate,
+    DeepL,
+    Anthropic,
+    /// Any server with the same requests as OpenAI.
+    OpenAi,
 }
 
 /// What the side panel shows.
@@ -347,15 +372,17 @@ pub enum PanelPage {
     #[default]
     Todos,
     Snippets,
+    Translate,
 }
 
 impl PanelPage {
-    pub const ALL: [Self; 2] = [Self::Todos, Self::Snippets];
+    pub const ALL: [Self; 3] = [Self::Todos, Self::Snippets, Self::Translate];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Todos => "Todos",
             Self::Snippets => "Snippets",
+            Self::Translate => "Translate",
         }
     }
 }
@@ -416,6 +443,7 @@ impl Default for AppSettings {
             panel_page: PanelPage::default(),
             show_done_todos: false,
             snippet_trigger: true,
+            translation: TranslationSettings::default(),
         }
     }
 }

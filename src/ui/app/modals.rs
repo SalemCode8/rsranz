@@ -422,7 +422,9 @@ impl AppController {
         );
     }
 
-    pub(super) fn open_settings_modal(ctrl: &Rc<RefCell<Self>>) {
+    /// Returns the pages of the dialog.
+    pub(super) fn open_settings_modal(ctrl: &Rc<RefCell<Self>>) -> gtk::Stack {
+        let translation_page = Self::build_translation_setup(ctrl);
         let (window, settings, app_links, diagnostics_page) = {
             let c = ctrl.borrow();
             let live = Rc::clone(ctrl);
@@ -441,6 +443,7 @@ impl AppController {
             &settings,
             &app_links,
             &diagnostics_page,
+            &translation_page,
             move |change| match change {
                 SettingChange::LaunchAtLogin(true) => {
                     autostart::enable().map_err(|err| err.to_string())
@@ -496,10 +499,10 @@ impl AppController {
                     ctrl.borrow_mut().save_setting(value, |s| &mut s.search_engine)
                 }
             },
-        );
+        )
     }
 
-    fn save_setting<T>(
+    pub(super) fn save_setting<T>(
         &mut self,
         value: T,
         field: fn(&mut AppSettings) -> &mut T,

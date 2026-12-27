@@ -599,8 +599,8 @@ window {
   font-weight: 600;
   margin-right: 4px;
   min-height: 24px;
-  min-width: 80px;
-  padding: 3px 10px;
+  min-width: 56px;
+  padding: 3px 8px;
 }
 
 .panel-top stackswitcher button:hover {
@@ -621,6 +621,15 @@ window {
 .panel-bar {
   border-bottom: 1px solid #b6c2d3;
   padding: 10px 12px;
+}
+
+.panel-result {
+  padding: 10px 12px;
+}
+
+.side-panel .code-field {
+  background-color: #ffffff;
+  border: 1px solid #8e9db2;
 }
 
 .panel-row {
@@ -1643,13 +1652,16 @@ dialog.theme-dark entry:focus,
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.30);
 }
 
-dialog.theme-dark .code-field {
+dialog.theme-dark .code-field,
+.theme-dark .side-panel .code-field {
   background-color: #0f131a;
   border-color: #39455c;
 }
 
 dialog.theme-dark .code-field textview,
-dialog.theme-dark .code-field text {
+dialog.theme-dark .code-field text,
+.theme-dark .side-panel .code-field textview,
+.theme-dark .side-panel .code-field text {
   color: #f1f5f9;
   caret-color: #f1f5f9;
 }

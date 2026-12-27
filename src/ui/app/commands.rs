@@ -377,7 +377,9 @@ impl AppController {
             }
             MagicBarAction::ReloadService(svc_id) => ctrl.borrow().pool.reload(&svc_id),
             MagicBarAction::SetQuiet(choice) => ctrl.borrow_mut().set_quiet(choice),
-            MagicBarAction::OpenSettings => AppController::open_settings_modal(ctrl),
+            MagicBarAction::OpenSettings => {
+                AppController::open_settings_modal(ctrl);
+            }
             MagicBarAction::OpenDownloads => {
                 AppController::close_panel(ctrl);
                 AppController::open_downloads(ctrl);

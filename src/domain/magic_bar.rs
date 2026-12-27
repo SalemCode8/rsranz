@@ -587,6 +587,19 @@ pub fn build_magic_bar_items(
             action: MagicBarAction::OpenPanel(PanelPage::Snippets),
         },
         MagicBarItem {
+            id: "act:panel:translate".to_string(),
+            group: MagicBarGroup::Actions,
+            title: PanelPage::Translate.title().to_string(),
+            subtitle: "Your words in another language".to_string(),
+            keywords: vec!["translation".to_string(), "side panel".to_string()],
+            badge: None,
+            dot_color: None,
+            monogram: None,
+            shortcut: (state.settings.panel_page == PanelPage::Translate).then(|| "F9".to_string()),
+            status_tag: None,
+            action: MagicBarAction::OpenPanel(PanelPage::Translate),
+        },
+        MagicBarItem {
             id: "act:settings".to_string(),
             group: MagicBarGroup::Actions,
             title: "Settings".to_string(),
@@ -1061,9 +1074,10 @@ pub fn build_magic_bar_items(
         .chain(workspace_items.into_iter().filter(|_| allow_workspaces))
         .chain(action_items.into_iter().filter(|_| allow_actions));
 
+    let translate = MagicBarAction::OpenPanel(PanelPage::Translate);
     for item in candidates {
         let base = score_item(&query, &item);
-        if base == 0 {
+        if base == 0 || (item.action == translate && base <= MAX_FUZZY_SCORE) {
             continue;
         }
         let mut boost = 0u32;
@@ -1099,6 +1113,18 @@ pub fn build_magic_bar_items(
                 _ => (score, 0),
             };
             scored.push((score, item.clone()));
+        }
+    }
+
+    let is_page = |item: &MagicBarItem| matches!(item.action, MagicBarAction::OpenPanel(_));
+    let has_other = |page: bool| {
+        let is_other = |item| is_page(item) == page && item.action != translate;
+        scored.iter().any(|((score, _), item)| *score > MAX_SNIPPET_SCORE && is_other(item))
+    };
+    // A service "Google Translate" stays before the page. "panel" means all the pages.
+    if has_other(false) && !has_other(true) {
+        for (score, _) in scored.iter_mut().filter(|(_, item)| item.action == translate) {
+            *score = (score.0.min(MAX_SNIPPET_SCORE), score.0);
         }
     }
 
@@ -1638,6 +1664,7 @@ mod tests {
         for (page, queries) in [
             (PanelPage::Todos, ["todos", ">todos", "tasks", "side panel"]),
             (PanelPage::Snippets, ["snippets", ">snippets", "templates", "side panel"]),
+            (PanelPage::Translate, ["translate", ">trans", "translation", "side panel"]),
         ] {
             for query in queries {
                 for last_page in PanelPage::ALL {
@@ -1669,6 +1696,29 @@ mod tests {
     }
 
     #[test]
+    fn what_already_has_the_word_translate_in_it_stays_first() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let opens = MagicBarAction::OpenPanel(PanelPage::Translate);
+        let snippet = snippets(&[("Translate", "Please translate this")]);
+        for query in ["tran", "translate", ">translate"] {
+            assert_eq!(actions(&state, &snippet, &[], query)[0], opens, "{query}");
+        }
+        let todo = library(&["Translate the letter"], None);
+        let found = actions(&state, &todo, &[], "translate");
+        assert_eq!(found[..2], [MagicBarAction::ShowTodo(1), opens.clone()]);
+
+        let service = "Google Translate";
+        let id = state.create_service(service, "a.example", None, "", "", true, &mut make_id).unwrap();
+        for page in PanelPage::ALL {
+            state.settings.panel_page = page;
+            let found = actions(&state, &snippet, &[], "translate");
+            assert_eq!(found[0], MagicBarAction::ActivateService(id.clone()));
+            assert_eq!(found[found.len() - 2..], [opens.clone(), insert("Translate")]);
+        }
+    }
+
+    #[test]
     fn the_list_of_all_actions_has_room_for_every_action() {
         let mut make_id = seq_id();
         let mut state = AppState::initial_with_id(&mut make_id);
@@ -1688,6 +1738,7 @@ mod tests {
             let shown = shown(&state);
             assert!(shown.contains(&"act:panel:todos".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:panel:snippets".to_string()), "{shown:?}");
+            assert!(shown.contains(&"act:panel:translate".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:write-todo".to_string()), "{shown:?}");
             // The last action of the list.
             assert!(shown.contains(&"act:edit-workspace".to_string()), "{shown:?}");

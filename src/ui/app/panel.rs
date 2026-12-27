@@ -162,6 +162,7 @@ impl AppController {
             match panel.page() {
                 PanelPage::Todos => Self::show_todos(ctrl),
                 PanelPage::Snippets => Self::show_snippets(ctrl),
+                PanelPage::Translate => Self::show_translation(ctrl),
             }
         }
     }

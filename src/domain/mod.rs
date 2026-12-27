@@ -10,5 +10,6 @@ pub mod snippets;
 pub mod state;
 pub mod tabs;
 pub mod todos;
+pub mod translation;
 pub mod types;
 pub mod unread;

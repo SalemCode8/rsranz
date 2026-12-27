@@ -74,14 +74,16 @@ fn add_choice<T: Copy + PartialEq + 'static>(
     });
 }
 
+/// Returns its pages.
 pub fn open_settings_dialog(
     parent: &gtk::ApplicationWindow,
     launch_at_login: bool,
     settings: &AppSettings,
     app_links: &[(&'static LinkedApp, bool)],
     diagnostics_page: &gtk::Widget,
+    translation_page: &gtk::Box,
     on_change: impl Fn(SettingChange) -> Result<(), String> + 'static,
-) {
+) -> gtk::Stack {
     let dialog = gtk::Dialog::with_buttons(
         Some("Settings"),
         Some(parent),
@@ -243,6 +245,7 @@ pub fn open_settings_dialog(
     let stack = gtk::Stack::new();
     stack.add_titled(&general, "general", "General");
     stack.add_titled(&links, "links", "Links & search");
+    stack.add_titled(translation_page, "translation", "Translation");
     stack.add_titled(diagnostics_page, "diagnostics", "Diagnostics & storage");
     let switcher = gtk::StackSwitcher::new();
     switcher.set_halign(gtk::Align::Center);
@@ -268,4 +271,5 @@ pub fn open_settings_dialog(
 
     dialog.show_all();
     dialog.present();
+    stack
 }

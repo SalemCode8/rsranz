@@ -351,6 +351,7 @@ mod tests {
         }
         state.hibernate_service("id-bbb").unwrap();
         state.open_tab("https://private.example/token", None, || "id-ccc".to_string()).unwrap();
+        state.settings.translation.address = "https://private.example/token".to_string();
         let usage = [
             ServiceUsage { data: 3_000_000, cache: 0 },
             ServiceUsage { data: 0, cache: 7_000_000 },

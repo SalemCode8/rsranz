@@ -225,7 +225,7 @@ fn new_dialog(parent: &gtk::Window, title: &str) -> (gtk::Dialog, gtk::Box) {
 
 /// Between words, unless there is a very long one, such as an image in an address. GTK would then need
 /// about a second for each key.
-fn wrap_text(text: &gtk::TextView) {
+pub fn wrap_text(text: &gtk::TextView) {
     let has_long_word = text_in(text).split_whitespace().any(|word| word.len() > MAX_WORD);
     let mode = if has_long_word { gtk::WrapMode::Char } else { gtk::WrapMode::WordChar };
     text.set_wrap_mode(mode);

@@ -16,6 +16,7 @@ mod snippets;
 mod stage;
 mod tabs;
 mod todos;
+mod translation;
 mod tray;
 
 use std::cell::{Cell, RefCell};
@@ -39,6 +40,7 @@ use crate::ui::icons::{build_icon, icon_button, Icon};
 use crate::ui::panel::SidePanel;
 use crate::ui::snippets::SnippetsPage;
 use crate::ui::todos::TodosPage;
+use crate::ui::translation::TranslationPage;
 use crate::ui::webviews::{
     match_shell_shortcut, PageEvent, WebViewCallbacks, WebViewPool, FIND_HOST_CLASS,
 };
@@ -113,6 +115,7 @@ pub struct AppController {
     panel: Rc<SidePanel>,
     todos: Rc<TodosPage>,
     snippets: Rc<SnippetsPage>,
+    translation: Rc<TranslationPage>,
     /// The number of overdue todos on the button of the panel, and the day when it was put there.
     overdue: Option<(String, i64)>,
     /// Opened when it is needed first.
@@ -292,7 +295,19 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             }
         }))
     };
-    let pages = [(PanelPage::Todos, &todos.root), (PanelPage::Snippets, &snippets.root)];
+    let translation = {
+        let holder = Rc::clone(&weak_holder);
+        TranslationPage::new(move |action| {
+            if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
+                AppController::run_translation_action(&rc, action);
+            }
+        })
+    };
+    let pages = [
+        (PanelPage::Todos, &todos.root),
+        (PanelPage::Snippets, &snippets.root),
+        (PanelPage::Translate, &translation.root),
+    ];
     let panel = Rc::new(SidePanel::new(&pages));
 
     // Right main column: whisper-thin 36px header strip + stage.
@@ -490,6 +505,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         panel,
         todos,
         snippets,
+        translation,
         overdue: None,
         database: None,
         has_newer_todos: false,

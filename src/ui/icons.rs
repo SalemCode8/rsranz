@@ -43,6 +43,7 @@ pub enum Icon {
     Panel,
     Todo,
     Snippet,
+    Translate,
     Home,
     Briefcase,
     Code,
@@ -353,6 +354,21 @@ fn draw_icon(cr: &cairo::Context, icon: Icon) {
                 cr.move_to(8.5, y);
                 cr.line_to(end, y);
             }
+        }
+        Icon::Translate => {
+            cr.move_to(3.0, 5.5);
+            cr.line_to(13.0, 5.5);
+            cr.move_to(8.0, 3.0);
+            cr.line_to(8.0, 5.5);
+            cr.move_to(11.0, 5.5);
+            cr.curve_to(10.2, 9.5, 7.5, 12.5, 3.5, 14.5);
+            cr.move_to(5.5, 8.5);
+            cr.curve_to(6.6, 10.8, 8.4, 12.6, 11.0, 13.8);
+            cr.move_to(11.5, 21.0);
+            cr.line_to(16.25, 10.0);
+            cr.line_to(21.0, 21.0);
+            cr.move_to(13.2, 17.2);
+            cr.line_to(19.3, 17.2);
         }
         Icon::Home => {
             cr.move_to(3.5, 10.5);

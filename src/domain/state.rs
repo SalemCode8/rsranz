@@ -961,7 +961,8 @@ pub fn sanitize_loaded_state(raw: AppState) -> Option<AppState> {
 mod tests {
     use super::*;
     use crate::domain::types::{
-        BrowserTab, LinkTarget, PanelPage, PermissionKind, SitePermission, ZOOM_MAX_PERCENT,
+        BrowserTab, LinkTarget, PanelPage, PermissionKind, Provider, SitePermission,
+        TranslationSettings, ZOOM_MAX_PERCENT,
     };
 
     fn seq_id() -> impl FnMut() -> String {
@@ -1482,6 +1483,13 @@ mod tests {
             panel_page: PanelPage::Snippets,
             show_done_todos: true,
             snippet_trigger: false,
+            translation: TranslationSettings {
+                provider: Some(Provider::OpenAi),
+                address: "http://localhost:11434/v1".to_string(),
+                model: "a-model".to_string(),
+                language: "fr".to_string(),
+                has_key: true,
+            },
             ..AppSettings::default()
         };
         let kept = sanitize_loaded_state(state.clone()).unwrap();
@@ -1611,6 +1619,7 @@ mod tests {
         state.create_service("Mail", "mail.test", None, "", "", true, || "svc".to_string()).unwrap();
         state.services[0].options.notifications = false;
         state.settings.close_to_tray = true;
+        state.settings.translation.language = "fr".to_string();
         state.separators = vec![RailSeparator {
             id: "sep".to_string(),
             workspace_id: ws,
@@ -1628,6 +1637,8 @@ mod tests {
             ("/settings/compact_tiles", serde_json::json!(1)),
             ("/settings/panel_page", serde_json::json!("x")),
             ("/settings/panel_open", serde_json::json!("yes")),
+            ("/settings/translation/provider", serde_json::json!("moon")),
+            ("/settings/translation/address", serde_json::json!(5)),
         ] {
             let mut damaged = saved.clone();
             *damaged.pointer_mut(path).unwrap() = bad;
