@@ -24,9 +24,15 @@ impl AppController {
                 let Some(panel) = panel.upgrade() else {
                     return;
                 };
+                // A click leaves the keyboard on a button, as in the sidebar, where nobody types.
+                let by_key = gtk::current_event()
+                    .is_some_and(|event| event.event_type() == gdk::EventType::KeyPress);
+                let is_beside = |widget: gtk::Widget| {
+                    panel.holds(&widget) || (!by_key && widget.is::<gtk::Button>())
+                };
                 // Without a new widget, the one that loses the keyboard counts.
                 let changed = focus.cloned().or_else(|| window.focused_widget());
-                if !changed.is_some_and(|changed| panel.holds(&changed)) {
+                if !changed.is_some_and(is_beside) {
                     panel.focus_before.set(focus);
                 }
             }
