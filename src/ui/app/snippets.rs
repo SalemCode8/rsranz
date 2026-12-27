@@ -1,14 +1,13 @@
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use webkit2gtk::{WebView, WebViewExt};
+use webkit2gtk::WebView;
 
-use super::permissions::ANSWER_DELAY;
+use super::permissions::{Page, ANSWER_DELAY};
 use super::AppController;
 use crate::domain::magic_bar::{snippet_item, MagicBarItem};
-use crate::domain::permissions::origin_of;
 use crate::domain::snippets::{fits, Template};
 use crate::domain::types::PanelPage;
 use crate::ui::dialogs::open_question_dialog;
@@ -21,6 +20,7 @@ use crate::ui::webviews::{has_selected_text, type_into};
 #[derive(Clone)]
 pub(super) struct SnippetTarget {
     view: glib::WeakRef<WebView>,
+    page: Weak<Page>,
     pub(super) name: String,
     origin: String,
     /// How many characters before the cursor the snippet replaces.
@@ -32,11 +32,11 @@ pub(super) struct SnippetTarget {
 impl SnippetTarget {
     /// `None` if the user does not see it any more, or if it moved to another site.
     pub(super) fn view(&self) -> Option<WebView> {
-        let is_same = |view: &WebView| {
-            let origin = view.uri().and_then(|uri| origin_of(&uri));
-            view.is_mapped() && origin.as_ref() == Some(&self.origin)
-        };
-        self.view.upgrade().filter(is_same)
+        self.view.upgrade().filter(|view| view.is_mapped() && self.is_on_site())
+    }
+
+    fn is_on_site(&self) -> bool {
+        self.page.upgrade().and_then(|page| page.origin()).as_ref() == Some(&self.origin)
     }
 
     /// The window that the user is in after `;;`. The main one can be minimized, and with it all that
@@ -51,10 +51,13 @@ impl AppController {
     /// The page that the user is on.
     pub(super) fn snippet_target(&self) -> Option<SnippetTarget> {
         let view = self.page_in_use()?;
-        let name = self.name_of(&self.pool.id_of(view)?)?;
-        let origin = origin_of(&view.uri()?)?;
+        let id = self.pool.id_of(view)?;
+        let name = self.name_of(&id)?;
+        let page = self.page(id.name())?;
+        let origin = page.origin()?;
         let had_selection = has_selected_text(view);
-        Some(SnippetTarget { view: view.downgrade(), name, origin, typed: 0, had_selection })
+        let (view, page) = (view.downgrade(), Rc::downgrade(&page));
+        Some(SnippetTarget { view, page, name, origin, typed: 0, had_selection })
     }
 
     /// All snippets for the Magic Bar. The panel tells why there are none if reading them fails.
@@ -141,6 +144,10 @@ impl AppController {
         }
         let (view, typed, typed_text) = (target.view(), target.typed, text.clone());
         let had_selection = target.had_selection;
+        let is_on_site = {
+            let target = target.clone();
+            move || target.is_on_site()
+        };
         let on_done = {
             let ctrl = Rc::clone(ctrl);
             move |is_done| {
@@ -158,7 +165,7 @@ impl AppController {
             }
         };
         match view {
-            Some(view) => type_into(&view, typed, had_selection, &typed_text, on_done),
+            Some(view) => type_into(&view, typed, had_selection, &typed_text, is_on_site, on_done),
             None => on_done(false),
         }
     }

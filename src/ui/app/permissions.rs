@@ -387,6 +387,11 @@ impl Page {
         !self.waiting.borrow().is_empty()
     }
 
+    /// The site on screen. The view can already name the address of a page that is still to come.
+    pub(super) fn origin(&self) -> Option<String> {
+        self.site.borrow().origin().map(str::to_string)
+    }
+
     pub(super) fn live_view(&self) -> Option<WebView> {
         self.view.upgrade().filter(|_| !self.closed.get())
     }

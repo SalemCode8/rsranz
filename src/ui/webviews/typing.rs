@@ -13,7 +13,6 @@ use webkit2gtk::{
 };
 
 use super::{give_keyboard, match_shell_shortcut};
-use crate::domain::permissions::origin_of;
 use crate::domain::snippets::InlineTrigger;
 
 /// How long a page may take to report a field.
@@ -36,7 +35,7 @@ type OnDone = Box<dyn FnOnce(bool)>;
 
 struct Typing {
     view: glib::WeakRef<WebView>,
-    origin: Option<String>,
+    is_on_site: Box<dyn Fn() -> bool>,
     typed: usize,
     had_selection: bool,
     text: String,
@@ -56,17 +55,19 @@ struct Typing {
 /// Replaces the `typed` characters before the cursor of the page with `text`. `on_done(false)`:
 /// nothing was inserted. The page must be on screen and gets the keyboard, unless the user has gone on
 /// to something else by then. Nothing is inserted in that case, and `on_done` does not run.
-/// `had_selection` tells whether the text also replaces what is selected.
+/// `had_selection` tells whether the text also replaces what is selected, and `is_on_site` whether the
+/// page has not moved to another site.
 pub fn type_into(
     view: &WebView,
     typed: usize,
     had_selection: bool,
     text: &str,
+    is_on_site: impl Fn() -> bool + 'static,
     on_done: impl FnOnce(bool) + 'static,
 ) {
     let typing = Rc::new(Typing {
         view: view.downgrade(),
-        origin: origin(view),
+        is_on_site: Box::new(is_on_site),
         typed,
         had_selection,
         text: text.to_string(),
@@ -95,10 +96,6 @@ pub fn type_into(
 
 pub fn has_selected_text(view: &WebView) -> bool {
     view.editor_state().is_some_and(|state| state.is_cut_available())
-}
-
-fn origin(view: &WebView) -> Option<String> {
-    origin_of(&view.uri()?)
 }
 
 fn window_of(view: &WebView) -> Option<gtk::Window> {
@@ -154,7 +151,7 @@ impl Typing {
     /// Ends the wait if the page is gone or has moved to another site.
     fn view(&self) -> Option<WebView> {
         let is_waiting = self.on_done.borrow().is_some();
-        let view = self.view.upgrade().filter(|view| origin(view) == self.origin);
+        let view = self.view.upgrade().filter(|_| (self.is_on_site)());
         if view.is_none() {
             self.end(false);
         }

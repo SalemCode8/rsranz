@@ -141,7 +141,7 @@ fn capture_mark(activity: Activity) -> Option<(&'static str, Icon)> {
 }
 
 impl AppController {
-    fn page(&self, id: &str) -> Option<Rc<Page>> {
+    pub(super) fn page(&self, id: &str) -> Option<Rc<Page>> {
         self.pages.get(id).and_then(Weak::upgrade)
     }
 
