@@ -7,6 +7,7 @@ use gtk::{gdk, glib, pango};
 
 use crate::domain::tabs::ShownAddress;
 use crate::domain::todos::{Source, Todo, TodoList, MAX_TITLE};
+use crate::ui::app::set_class;
 use crate::ui::downloads::{set_shown, small_label};
 use crate::ui::drag::{
     accept_drags, drop_index, end_after_drop, mark_drop, offer_drags, scroll_during_drag,
@@ -250,14 +251,8 @@ impl Row {
         let named_due = if due.is_empty() { String::new() } else { format!(", due {due}") };
         set_name(&self.button, &format!("{}{named_due}", todo.title));
         self.title.set_text(&todo.title);
-        let context = self.widget.style_context();
-        for (class, is_on) in [("is-done", todo.done), ("is-overdue", is_overdue)] {
-            if is_on {
-                context.add_class(class);
-            } else {
-                context.remove_class(class);
-            }
-        }
+        set_class(&self.widget, "is-done", todo.done);
+        set_class(&self.widget, "is-overdue", is_overdue);
         self.due.set_text(&due);
         self.due.set_visible(!due.is_empty());
         if let Some(Source { url, .. }) = &todo.source {
@@ -334,13 +329,9 @@ fn fill_lists_popover(
         }
         add(&rows, &row, TodoAction::ShowList(list.id));
     }
-    let scrolled = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    scrolled.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    let scrolled = list_scroller(&rows);
     scrolled.set_propagate_natural_height(true);
     scrolled.set_max_content_height(LISTS_MAX_HEIGHT);
-    // Scrolls to the row that the keyboard reaches.
-    rows.set_focus_vadjustment(&scrolled.vadjustment());
-    scrolled.add(&rows);
     body.pack_start(&scrolled, true, true, 0);
     body.pack_start(&gtk::Separator::new(gtk::Orientation::Horizontal), false, false, 0);
     for (icon, label, action) in [
