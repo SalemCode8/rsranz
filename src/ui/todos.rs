@@ -75,6 +75,11 @@ type OnAction = Rc<dyn Fn(TodoAction)>;
 /// The todo that is dragged and the one that it goes before. That is itself until it is dropped.
 type Dragged = Rc<Cell<Option<(i64, Option<i64>)>>>;
 
+pub fn double_click_time() -> Duration {
+    let time = gtk::Settings::default().map_or(0, |settings| settings.gtk_double_click_time());
+    Duration::from_millis(time.max(0) as u64)
+}
+
 /// Keeps a double click or a held key from ticking also the todo that has just moved up.
 #[derive(Default)]
 struct TickGuard {
@@ -84,9 +89,7 @@ struct TickGuard {
 
 impl TickGuard {
     fn has_just_moved(&self) -> bool {
-        let time = gtk::Settings::default().map_or(0, |settings| settings.gtk_double_click_time());
-        let time = Duration::from_millis(time.max(0) as u64);
-        self.moved_at.get().is_some_and(|moved_at| moved_at.elapsed() < time)
+        self.moved_at.get().is_some_and(|moved_at| moved_at.elapsed() < double_click_time())
     }
 
     /// Whether this event must not reach the check button of a todo.

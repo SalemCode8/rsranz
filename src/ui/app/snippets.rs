@@ -2,11 +2,162 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use gtk::{gdk, glib};
+use webkit2gtk::{WebView, WebViewExt};
 
+use super::permissions::ANSWER_DELAY;
 use super::AppController;
-use crate::ui::snippets::{open_snippet_dialog, SnippetAction, SnippetDialogAction};
+use crate::domain::magic_bar::{snippet_item, MagicBarItem};
+use crate::domain::permissions::origin_of;
+use crate::domain::snippets::{fits, Template};
+use crate::domain::types::PanelPage;
+use crate::ui::dialogs::open_question_dialog;
+use crate::ui::snippets::{
+    open_fill_dialog, open_snippet_dialog, SnippetAction, SnippetDialogAction,
+};
+use crate::ui::webviews::type_into;
+
+/// The page that gets a snippet. It is fixed before the user chooses one.
+#[derive(Clone)]
+pub(super) struct SnippetTarget {
+    view: glib::WeakRef<WebView>,
+    pub(super) name: String,
+    origin: String,
+}
+
+impl SnippetTarget {
+    /// `None` if the user does not see it any more, or if it moved to another site.
+    fn view(&self) -> Option<WebView> {
+        let is_same = |view: &WebView| {
+            let origin = view.uri().and_then(|uri| origin_of(&uri));
+            view.is_mapped() && origin.as_ref() == Some(&self.origin)
+        };
+        self.view.upgrade().filter(is_same)
+    }
+}
 
 impl AppController {
+    /// The page that the user is on.
+    pub(super) fn snippet_target(&self) -> Option<SnippetTarget> {
+        let view = self.page_in_use()?;
+        let name = self.name_of(&self.pool.id_of(view)?)?;
+        let origin = origin_of(&view.uri()?)?;
+        Some(SnippetTarget { view: view.downgrade(), name, origin })
+    }
+
+    /// All snippets for the Magic Bar. The panel tells why there are none if reading them fails.
+    pub(super) fn snippet_items(&mut self, target: &SnippetTarget) -> Vec<MagicBarItem> {
+        let snippets = self.with_database(|database| database.snippets()).unwrap_or_default();
+        snippets.iter().map(|snippet| snippet_item(snippet, &target.name)).collect()
+    }
+
+    /// Asks for what the snippet leaves open, and puts it where the cursor of the page is.
+    pub(super) fn insert_snippet(ctrl: &Rc<RefCell<Self>>, id: &str, target: SnippetTarget) {
+        let read = ctrl.borrow_mut().with_database(|database| database.snippet(id));
+        let snippet = match read {
+            Ok(Some(snippet)) => snippet,
+            Ok(None) => return,
+            Err(reason) => {
+                Self::open_panel(ctrl, PanelPage::Snippets);
+                ctrl.borrow().snippets.say(Some(&reason));
+                return;
+            }
+        };
+        let template = Template::parse(&snippet.body);
+        let questions = template.questions();
+        if questions.is_empty() {
+            return Self::fill_snippet(ctrl, template, Vec::new(), target);
+        }
+        let window = ctrl.borrow().window.clone();
+        let ctrl = Rc::clone(ctrl);
+        open_fill_dialog(window.upcast_ref(), &snippet.name, &questions, move |answers| {
+            Self::fill_snippet(&ctrl, template, answers, target);
+        });
+    }
+
+    fn fill_snippet(
+        ctrl: &Rc<RefCell<Self>>,
+        template: Template,
+        answers: Vec<(String, String)>,
+        target: SnippetTarget,
+    ) {
+        let uses_clipboard = template.uses_clipboard();
+        let insert = {
+            let ctrl = Rc::clone(ctrl);
+            move |clipboard: &str| {
+                let today = glib::DateTime::now_local().and_then(|now| now.format("%x"));
+                let today = today.map(String::from).unwrap_or_default();
+                Self::insert_text(&ctrl, template.fill(&today, clipboard, &answers), target.clone());
+            }
+        };
+        if !uses_clipboard {
+            return insert("");
+        }
+        let window = ctrl.borrow().window.clone();
+        let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+        clipboard.request_text(move |_, text| {
+            if let Some(text) = text.filter(|text| !text.is_empty()) {
+                return insert(text);
+            }
+            let title = "There is no text in the clipboard";
+            let message = "The snippet has a place for it.";
+            let labels = ["Insert without it", "Cancel"];
+            let insert = Rc::new(insert);
+            let on_answer = move |yes| {
+                if yes {
+                    // The page can only take the keyboard when the dialog is closed.
+                    let insert = Rc::clone(&insert);
+                    glib::idle_add_local_once(move || insert(""));
+                }
+            };
+            let (window, class) = (window.upcast_ref(), "btn-primary");
+            open_question_dialog(window, title, message, labels, class, ANSWER_DELAY, on_answer);
+        });
+    }
+
+    fn insert_text(ctrl: &Rc<RefCell<Self>>, text: String, target: SnippetTarget) {
+        if text.is_empty() {
+            return;
+        }
+        if !fits(&text) {
+            let reason = "It has more than 100,000 characters or more than 500 lines.";
+            return Self::offer_copy(ctrl, reason, text);
+        }
+        let (view, typed_text) = (target.view(), text.clone());
+        let on_done = {
+            let ctrl = Rc::clone(ctrl);
+            move |is_done| {
+                if is_done {
+                    return;
+                }
+                let name = &target.name;
+                let reason = match target.view() {
+                    Some(_) => format!("Click into a text field of {name} first."),
+                    None => format!("The page of {name} is gone or has moved to another site."),
+                };
+                Self::offer_copy(&ctrl, &reason, text);
+            }
+        };
+        match view {
+            Some(view) => type_into(&view, 0, &typed_text, on_done),
+            None => on_done(false),
+        }
+    }
+
+    /// Only this puts a snippet into the clipboard, and only if the user wants it.
+    fn offer_copy(ctrl: &Rc<RefCell<Self>>, reason: &str, text: String) {
+        let window = ctrl.borrow().window.clone();
+        let title = "The snippet was not inserted";
+        let labels = ["Copy text", "Close"];
+        let on_answer = move |yes| {
+            if yes {
+                gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&text);
+            }
+        };
+        let (window, class) = (window.upcast_ref(), "btn-primary");
+        open_question_dialog(window, title, reason, labels, class, ANSWER_DELAY, on_answer);
+    }
+
     pub(super) fn show_snippets(ctrl: &Rc<RefCell<Self>>) {
         let page = Rc::clone(&ctrl.borrow().snippets);
         page.turn_on();
@@ -23,6 +174,11 @@ impl AppController {
         let done = match action {
             SnippetAction::New => Self::edit_snippet(ctrl, None),
             SnippetAction::Edit(id) => Self::edit_snippet(ctrl, Some(&id)),
+            SnippetAction::Insert(id) => {
+                let target = ctrl.borrow().snippet_target();
+                let target = target.ok_or("There is no web page to insert it into.".to_string());
+                target.map(|target| Self::insert_snippet(ctrl, &id, target))
+            }
         };
         if let Err(reason) = done {
             page.say(Some(&reason));

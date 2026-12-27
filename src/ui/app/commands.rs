@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use super::permissions::ANSWER_DELAY;
+use super::snippets::SnippetTarget;
 use super::{show_window, AppController};
 use crate::domain::magic_bar::{Library, MagicBarAction, MagicBarItem};
 use crate::domain::state::new_id;
@@ -21,6 +22,13 @@ fn open_dialog() -> Option<gtk::Window> {
         .into_iter()
         .filter_map(|top| top.downcast::<gtk::Window>().ok())
         .find(|win| win.is_modal() && win.is_visible())
+}
+
+/// The page that was in use before the Magic Bar opened.
+#[derive(Clone)]
+struct PageBefore {
+    link: Option<PageLink>,
+    target: Option<SnippetTarget>,
 }
 
 impl AppController {
@@ -159,30 +167,36 @@ impl AppController {
         match existing {
             Some(win) => win.close(),
             None => {
-                let page = ctrl.borrow().page_to_link();
+                let page = {
+                    let c = ctrl.borrow();
+                    PageBefore { link: c.page_to_link(), target: c.snippet_target() }
+                };
                 Self::show_magic_bar(ctrl, "", page);
             }
         }
     }
 
-    /// `page` is the one that was in use before the bar opened.
-    fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str, page: Option<PageLink>) {
+    fn show_magic_bar(ctrl: &Rc<RefCell<Self>>, query: &str, page: PageBefore) {
         let (parent, input) = {
             let mut c = ctrl.borrow_mut();
-            let page = page.as_ref().map(|page| page.name.clone());
+            let mut items = c.todo_items();
+            if let Some(target) = &page.target {
+                items.extend(c.snippet_items(target));
+            }
+            let page = page.link.as_ref().map(|link| link.name.clone());
             let input = MagicBarInput {
                 state: c.state.clone(),
                 runtime: c.pool.runtime_snapshot(),
                 favicons: c.pool.favicons_snapshot(),
                 recent_ids: c.recent_ids.clone(),
-                library: Library { items: c.todo_items(), page },
+                library: Library { items, page },
                 query: query.to_string(),
             };
             (c.window.clone(), input)
         };
         let ctrl_exec = Rc::clone(ctrl);
         let mb_win = open_magic_bar(&parent, input, move |item| {
-            AppController::execute_magic_bar_item(&ctrl_exec, item, page.as_ref());
+            AppController::execute_magic_bar_item(&ctrl_exec, item, &page);
         });
         let ctrl_close = Rc::clone(ctrl);
         mb_win.connect_destroy(move |_| {
@@ -229,12 +243,7 @@ impl AppController {
         self.render_header();
     }
 
-    /// `page` is the one that was in use before the bar opened.
-    fn execute_magic_bar_item(
-        ctrl: &Rc<RefCell<Self>>,
-        item: MagicBarItem,
-        page: Option<&PageLink>,
-    ) {
+    fn execute_magic_bar_item(ctrl: &Rc<RefCell<Self>>, item: MagicBarItem, page: &PageBefore) {
         ctrl.borrow_mut().record_recent(item.id);
         match item.action {
             MagicBarAction::ActivateService(svc_id) => {
@@ -359,13 +368,18 @@ impl AppController {
             }
             MagicBarAction::ShowTodo(id) => AppController::show_todo(ctrl, id),
             MagicBarAction::AddTodo { title, linked } => {
-                let link = page.filter(|_| linked).map(|page| &page.source);
+                let link = page.link.as_ref().filter(|_| linked).map(|link| &link.source);
                 if !AppController::add_todo(ctrl, &title, link) {
                     // For another try. The entry of the panel may hold a different text.
-                    AppController::show_magic_bar(ctrl, &format!("+{title}"), page.cloned());
+                    AppController::show_magic_bar(ctrl, &format!("+{title}"), page.clone());
                 }
             }
-            MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+", page.cloned()),
+            MagicBarAction::WriteTodo => AppController::show_magic_bar(ctrl, "+", page.clone()),
+            MagicBarAction::InsertSnippet(id) => {
+                if let Some(target) = page.target.clone() {
+                    AppController::insert_snippet(ctrl, &id, target);
+                }
+            }
             MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();

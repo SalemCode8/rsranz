@@ -5,6 +5,7 @@ use super::todos::clean_title;
 const MAX_CHARS: usize = 100_000;
 const MAX_LINES: usize = 500;
 const MAX_FIRST_LINE: usize = 100;
+const MAX_NAME: usize = 50;
 
 /// A text that the user saved to insert it into pages.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +35,8 @@ pub fn check(name: &str, body: &str) -> Result<(String, String), String> {
         return Err("Enter a text.".to_string());
     }
     if !fits(&body) {
-        return Err("The text is too long. 100,000 characters and 500 lines are the most.".to_string());
+        let reason = "The text is too long. 100,000 characters and 500 lines are the most.";
+        return Err(reason.to_string());
     }
     Ok((name, body))
 }
@@ -44,9 +46,155 @@ pub fn fits(text: &str) -> bool {
     text.chars().count() <= MAX_CHARS && text.split('\n').count() <= MAX_LINES
 }
 
+#[derive(Debug, PartialEq)]
+enum Part {
+    Text(String),
+    Date,
+    Clipboard,
+    Ask(String),
+}
+
+fn is_same(name: &str, other: &str) -> bool {
+    name.to_lowercase() == other.to_lowercase()
+}
+
+/// The text of a snippet, with places such as `{{date}}` that are filled when it is inserted.
+#[derive(Debug)]
+pub struct Template(Vec<Part>);
+
+impl Template {
+    pub fn parse(body: &str) -> Self {
+        let is_name = |ch: char| ch.is_alphanumeric() || matches!(ch, ' ' | '_' | '-');
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        let mut rest = body;
+        while let Some(start) = rest.find("{{") {
+            let inside = &rest[start + 2..];
+            let end = inside.find(|ch| !is_name(ch)).unwrap_or(inside.len());
+            let name = inside[..end].trim();
+            let is_short = (1..=MAX_NAME).contains(&name.chars().count());
+            let Some(after) = inside[end..].strip_prefix("}}").filter(|_| is_short) else {
+                // The next name can begin with the second brace.
+                text.push_str(&rest[..=start]);
+                rest = &rest[start + 1..];
+                continue;
+            };
+            text.push_str(&rest[..start]);
+            parts.push(Part::Text(std::mem::take(&mut text)));
+            parts.push(match name.to_lowercase().as_str() {
+                "date" => Part::Date,
+                "clipboard" => Part::Clipboard,
+                _ => Part::Ask(name.to_string()),
+            });
+            rest = after;
+        }
+        parts.push(Part::Text(text + rest));
+        Self(parts)
+    }
+
+    pub fn uses_clipboard(&self) -> bool {
+        self.0.contains(&Part::Clipboard)
+    }
+
+    /// The names that the user is asked for, each once.
+    pub fn questions(&self) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for part in &self.0 {
+            match part {
+                Part::Ask(name) if !names.iter().any(|known| is_same(known, name)) => {
+                    names.push(name.clone());
+                }
+                _ => {}
+            }
+        }
+        names
+    }
+
+    /// `answers` are names and what the user wrote for them.
+    pub fn fill(&self, date: &str, clipboard: &str, answers: &[(String, String)]) -> String {
+        let answer_to = |name: &str| {
+            let answer = answers.iter().find(|(asked, _)| is_same(asked, name));
+            answer.map_or("", |(_, answer)| answer)
+        };
+        let filled = self.0.iter().map(|part| match part {
+            Part::Text(text) => text,
+            Part::Date => date,
+            Part::Clipboard => clipboard,
+            Part::Ask(name) => answer_to(name),
+        });
+        clean(&filled.collect::<String>())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fill(body: &str, answers: &[(&str, &str)]) -> String {
+        let answers: Vec<(String, String)> =
+            answers.iter().map(|(name, answer)| (name.to_string(), answer.to_string())).collect();
+        Template::parse(body).fill("12/27/26", "copied", &answers)
+    }
+
+    #[test]
+    fn the_date_and_the_clipboard_fill_themselves_in() {
+        assert_eq!(fill("On {{date}}: {{clipboard}}.", &[]), "On 12/27/26: copied.");
+        assert_eq!(fill("{{ Date }}{{CLIPBOARD}}{{date}}", &[]), "12/27/26copied12/27/26");
+        for (body, uses_clipboard) in [
+            ("{{ Clipboard }}", true),
+            ("{{date}} {{name}}", false),
+            ("clipboard", false),
+            ("", false),
+        ] {
+            assert_eq!(Template::parse(body).uses_clipboard(), uses_clipboard, "{body}");
+        }
+    }
+
+    #[test]
+    fn every_other_name_is_asked_once_in_the_order_of_the_text() {
+        let body = "Dear {{first name}}, {{date}} {{اسم}} {{ First Name }} {{order-no_2}} {{clipboard}}";
+        assert_eq!(Template::parse(body).questions(), ["first name", "اسم", "order-no_2"]);
+        let answers = [("first name", "Ann"), ("اسم", "مريم"), ("order-no_2", "7 👋")];
+        assert_eq!(fill(body, &answers), "Dear Ann, 12/27/26 مريم Ann 7 👋 copied");
+        assert_eq!(fill("<{{name}}>", &[("name", "")]), "<>");
+        assert_eq!(Template::parse("no names").questions(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_is_no_name_stays_as_it_is() {
+        for body in [
+            "{{}}", "{{ }}", "{{name", "{{name}", "{name}}", "{{ user.name }}", "{{#if}}",
+            "{{a\nb}}", "{{", "}}", "{ {name}}", "{{name} }", "{{{{", "👋{{👋}}",
+        ] {
+            assert_eq!(Template::parse(body).questions(), Vec::<String>::new(), "{body}");
+            assert_eq!(fill(body, &[]), body);
+        }
+        let (name, too_long) = ("n".repeat(MAX_NAME), "n".repeat(MAX_NAME + 1));
+        assert_eq!(Template::parse(&format!("{{{{{name}}}}}")).questions(), [name]);
+        assert_eq!(Template::parse(&format!("{{{{{too_long}}}}}")).questions(), Vec::<String>::new());
+        assert_eq!(fill("{{{name}}} {{a {{name}}", &[("name", "Ann")]), "{Ann} {{a Ann");
+    }
+
+    #[test]
+    fn what_is_filled_in_is_only_text() {
+        let template = Template::parse("{{clipboard}} {{name}}");
+        let answers = [("name".to_string(), "{{clipboard}}".to_string())];
+        assert_eq!(template.fill("", "{{name}} {{date}}", &answers), "{{name}} {{date}} {{clipboard}}");
+    }
+
+    #[test]
+    fn the_filled_text_has_plain_line_breaks_and_no_nul() {
+        let template = Template::parse("a\r\n{{clipboard}}\n{{name}}");
+        let answers = [("name".to_string(), "\0x\r\ny".to_string())];
+        assert_eq!(template.fill("", "1\r\n2\r3\0", &answers), "a\n1\n2\n3\nx\ny");
+    }
+
+    #[test]
+    fn a_long_text_of_braces_is_read_at_once() {
+        for body in ["{".repeat(MAX_CHARS), "{{a".repeat(MAX_CHARS / 3)] {
+            assert_eq!(fill(&body, &[]), body);
+        }
+    }
 
     #[test]
     fn a_name_is_one_line_and_a_text_keeps_its_lines() {

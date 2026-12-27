@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::quiet::QuietChoice;
+use super::snippets::Snippet;
 use super::todos::{clean_title, Todo, MAX_TITLE};
 use super::types::{
     hostname_of, normalize_service_url, AppState, BadgeCounts, PanelPage, ServiceRuntime, ThemeMode,
@@ -13,6 +14,7 @@ pub enum MagicBarMode {
     Services,
     Workspaces,
     Todos,
+    Snippets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,7 @@ pub enum MagicBarGroup {
     Workspaces,
     Actions,
     Todos,
+    Snippets,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +67,7 @@ pub enum MagicBarAction {
     },
     /// Opens the bar for the text of a new todo.
     WriteTodo,
+    InsertSnippet(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +90,14 @@ pub struct MagicBarResult {
     pub mode: MagicBarMode,
     pub query: String,
     pub items: Vec<MagicBarItem>,
+}
+
+impl MagicBarResult {
+    /// Whether nothing is chosen yet, so that no snippet goes into the page by mistake.
+    pub fn needs_choice(&self) -> bool {
+        let first = self.items.first();
+        self.query.is_empty() && first.is_some_and(|item| item.group == MagicBarGroup::Snippets)
+    }
 }
 
 /// What the user has saved, and the page to link it to.
@@ -113,6 +125,9 @@ pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     }
     if let Some(rest) = trimmed.strip_prefix('+') {
         return (MagicBarMode::Todos, rest.trim().to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix('/') {
+        return (MagicBarMode::Snippets, rest.trim().to_string());
     }
     (MagicBarMode::All, raw.trim().to_string())
 }
@@ -161,9 +176,11 @@ fn score_single(query_lower: &str, target_raw: &str) -> u32 {
 
 /// How well an item matches, before what the app knows about its use.
 fn score_item(query: &str, item: &MagicBarItem) -> u32 {
-    let mut extras = Vec::with_capacity(item.keywords.len() + 1);
-    extras.push(item.subtitle.clone());
-    extras.extend(item.keywords.iter().cloned());
+    let mut extras = item.keywords.clone();
+    // All snippets name the same page there.
+    if item.group != MagicBarGroup::Snippets {
+        extras.push(item.subtitle.clone());
+    }
     score_match(query, &item.title, &extras)
 }
 
@@ -265,6 +282,23 @@ pub fn todo_item(todo: &Todo, list: &str) -> MagicBarItem {
         shortcut: None,
         status_tag: None,
         action: MagicBarAction::ShowTodo(todo.id),
+    }
+}
+
+/// `page` is the name of the one that gets the text.
+pub fn snippet_item(snippet: &Snippet, page: &str) -> MagicBarItem {
+    MagicBarItem {
+        id: format!("snippet:{}", snippet.id),
+        group: MagicBarGroup::Snippets,
+        title: snippet.name.clone(),
+        subtitle: format!("Insert into {page} · {}", snippet.first_line()),
+        keywords: vec![snippet.body.clone()],
+        badge: None,
+        dot_color: None,
+        monogram: None,
+        shortcut: None,
+        status_tag: None,
+        action: MagicBarAction::InsertSnippet(snippet.id.clone()),
     }
 }
 
@@ -916,7 +950,8 @@ pub fn build_magic_bar_items(
     let allow_services = matches!(mode, MagicBarMode::All | MagicBarMode::Services);
     let allow_workspaces = matches!(mode, MagicBarMode::All | MagicBarMode::Workspaces);
     let allow_actions = matches!(mode, MagicBarMode::All | MagicBarMode::Actions);
-    let allow_library = matches!(mode, MagicBarMode::All | MagicBarMode::Todos);
+    let allow_todos = matches!(mode, MagicBarMode::All | MagicBarMode::Todos);
+    let allow_snippets = matches!(mode, MagicBarMode::All | MagicBarMode::Snippets);
 
     if query.is_empty() {
         let mut by_id: HashMap<&str, &MagicBarItem> = HashMap::new();
@@ -935,8 +970,9 @@ pub fn build_magic_bar_items(
             None
         };
 
-        // The list of all actions has each of them.
-        let max_items = if mode == MagicBarMode::Actions { usize::MAX } else { MAX_ITEMS };
+        // The lists of all actions and of all snippets have each of them.
+        let is_complete = matches!(mode, MagicBarMode::Actions | MagicBarMode::Snippets);
+        let max_items = if is_complete { usize::MAX } else { MAX_ITEMS };
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         let mut push_item = |item: &MagicBarItem| {
@@ -948,6 +984,7 @@ pub fn build_magic_bar_items(
                 MagicBarGroup::Workspaces => allow_workspaces,
                 MagicBarGroup::Actions => allow_actions,
                 MagicBarGroup::Todos => mode == MagicBarMode::All,
+                MagicBarGroup::Snippets => allow_snippets,
             };
             if allowed {
                 out.push(item.clone());
@@ -998,6 +1035,11 @@ pub fn build_magic_bar_items(
                 push_item(item);
             }
         }
+        if mode == MagicBarMode::Snippets {
+            for item in &library.items {
+                push_item(item);
+            }
+        }
         return MagicBarResult {
             mode,
             query,
@@ -1038,7 +1080,11 @@ pub fn build_magic_bar_items(
         }
         scored.push((base + boost, item));
     }
-    for item in library.items.iter().filter(|_| allow_library) {
+    let is_allowed = |item: &&MagicBarItem| match item.group {
+        MagicBarGroup::Snippets => allow_snippets,
+        _ => allow_todos,
+    };
+    for item in library.items.iter().filter(is_allowed) {
         let base = score_item(&query, item);
         if base > MAX_FUZZY_SCORE {
             let boost = if recent_set.contains(item.id.as_str()) { 5 } else { 0 };
@@ -1129,6 +1175,10 @@ mod tests {
         assert_eq!(
             parse_magic_bar_query(" + buy milk "),
             (MagicBarMode::Todos, "buy milk".to_string())
+        );
+        assert_eq!(
+            parse_magic_bar_query(" / my address "),
+            (MagicBarMode::Snippets, "my address".to_string())
         );
     }
 
@@ -1242,6 +1292,90 @@ mod tests {
         assert_eq!(found.iter().filter(|action| is_todo(action)).count(), 1);
         for query in [">", "@", "#"] {
             assert!(!actions(&state, &library, &["todo:1"], query).iter().any(is_todo), "{query}");
+        }
+    }
+
+    fn snippets(names: &[(&str, &str)]) -> Library {
+        let item = |(name, body): &(&str, &str)| {
+            let snippet =
+                Snippet { id: name.to_string(), name: name.to_string(), body: body.to_string() };
+            snippet_item(&snippet, "Slack")
+        };
+        Library { items: names.iter().map(item).collect(), page: None }
+    }
+
+    fn insert(name: &str) -> MagicBarAction {
+        MagicBarAction::InsertSnippet(name.to_string())
+    }
+
+    fn is_snippet(action: &MagicBarAction) -> bool {
+        matches!(action, MagicBarAction::InsertSnippet(_))
+    }
+
+    #[test]
+    fn a_slash_lists_all_snippets_and_nothing_else() {
+        let state = AppState::initial_with_id(seq_id());
+        let names: Vec<String> = (0..MAX_ITEMS + 5).map(|number| format!("n{number}")).collect();
+        let pairs: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), "text")).collect();
+        let mut library = snippets(&pairs);
+        library.items.extend(self::library(&["n1"], None).items);
+        for query in ["/", " / "] {
+            let found = actions(&state, &library, &[], query);
+            assert!(found.into_iter().eq(names.iter().map(|name| insert(name))), "{query}");
+        }
+        assert_eq!(actions(&state, &library, &[], "/n1")[0], insert("n1"));
+        assert!(!actions(&state, &library, &[], "/n1").iter().any(is_todo));
+        assert_eq!(actions(&state, &library, &["snippet:n7"], "/")[0], insert("n7"));
+        // Without a page there are none.
+        for query in ["/", "/settings"] {
+            assert_eq!(actions(&state, &Library::default(), &[], query), []);
+        }
+    }
+
+    #[test]
+    fn snippets_are_found_by_name_and_by_content() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = snippets(&[("Greeting", "Dear Ann,\nMany thanks"), ("Address", "Main Street 1")]);
+        for query in ["greet", "/greet", "/ Greeting", "many thanks", "/thanks"] {
+            assert_eq!(actions(&state, &library, &[], query), [insert("Greeting")], "{query}");
+        }
+        assert_eq!(actions(&state, &library, &[], "main street"), [insert("Address")]);
+        // Each of them goes into the same page.
+        for query in ["slack", "/slack", "/insert into"] {
+            assert!(!actions(&state, &library, &[], query).iter().any(is_snippet), "{query}");
+        }
+    }
+
+    #[test]
+    fn snippets_stay_out_of_the_other_lists() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = snippets(&[("Settings", "text"), ("Personal", "text")]);
+        for query in ["", ">", "@", "#", "+", ">settings", "@personal", "#personal", "+settings"] {
+            assert!(!actions(&state, &library, &[], query).iter().any(is_snippet), "{query}");
+        }
+        let recent = ["snippet:Settings"];
+        assert_eq!(actions(&state, &library, &recent, "")[0], insert("Settings"));
+        for query in [">", "@", "#", "+"] {
+            assert!(!actions(&state, &library, &recent, query).iter().any(is_snippet), "{query}");
+        }
+    }
+
+    #[test]
+    fn enter_alone_inserts_no_snippet() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = snippets(&[("Greeting", "text")]);
+        let recent = ["snippet:Greeting".to_string()];
+        for (query, recent, needs_choice) in [
+            ("/", &recent[..0], true),
+            ("/ ", &recent[..0], true),
+            ("", &recent[..], true),
+            ("/g", &recent[..], false),
+            ("g", &recent[..], false),
+            ("", &recent[..0], false),
+            (">", &recent[..], false),
+        ] {
+            let result = build_magic_bar_items(&state, &HashMap::new(), recent, &library, query);
+            assert_eq!(result.needs_choice(), needs_choice, "{query:?}");
         }
     }
 

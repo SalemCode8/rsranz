@@ -280,7 +280,13 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
     };
     let snippets = {
         let holder = Rc::clone(&weak_holder);
-        Rc::new(SnippetsPage::new(move |action| {
+        let page_name = move || {
+            let ctrl = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade)?;
+            let target = ctrl.try_borrow().ok()?.snippet_target();
+            target.map(|target| target.name)
+        };
+        let holder = Rc::clone(&weak_holder);
+        Rc::new(SnippetsPage::new(page_name, move |action| {
             if let Some(rc) = holder.borrow().as_ref().and_then(std::rc::Weak::upgrade) {
                 AppController::run_snippet_action(&rc, action);
             }

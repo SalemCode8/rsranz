@@ -89,6 +89,7 @@ pub fn open_magic_bar(
         "@ Services",
         "# Workspaces",
         "+ Todo",
+        "/ Snippets",
         "Esc Close",
     ] {
         let lbl = gtk::Label::new(Some(hint));
@@ -131,6 +132,10 @@ pub fn open_magic_bar(
                     mode_chip.set_text("TODO");
                     mode_chip.show();
                 }
+                MagicBarMode::Snippets => {
+                    mode_chip.set_text("SNIPPETS");
+                    mode_chip.show();
+                }
             }
 
             if result.items.is_empty() {
@@ -142,8 +147,12 @@ pub fn open_magic_bar(
                 empty_box.set_margin_bottom(28);
                 let (title, tip) = match result.mode {
                     MagicBarMode::Todos => ("Write a todo and press Enter.", "Like: + Call Ann"),
+                    MagicBarMode::Snippets => (
+                        "No matching snippets.",
+                        "You write them in the side panel. They go into the page on screen.",
+                    ),
                     _ => (
-                        "No matching services, workspaces, actions, or todos.",
+                        "No matching services, workspaces, actions, todos, or snippets.",
                         "Tip: type a domain like linear.app to add it.",
                     ),
                 };
@@ -209,11 +218,10 @@ pub fn open_magic_bar(
                 row.add(&line);
                 listbox.add(&row);
             }
+            let first = listbox.row_at_index(0).filter(|_| !result.needs_choice());
             *items_ref.borrow_mut() = result.items;
             listbox.show_all();
-            if let Some(first) = listbox.row_at_index(0) {
-                listbox.select_row(Some(&first));
-            }
+            listbox.select_row(first.as_ref());
         }
     };
 
@@ -233,12 +241,9 @@ pub fn open_magic_bar(
         let on_execute = Rc::clone(&on_execute);
         let win_weak = win.downgrade();
         move |row_index: Option<i32>| {
-            let idx = row_index
-                .or_else(|| listbox.selected_row().map(|r| r.index()))
-                .unwrap_or(0);
-            if idx < 0 {
+            let Some(idx) = row_index.or_else(|| listbox.selected_row().map(|r| r.index())) else {
                 return;
-            }
+            };
             // The bar closes later, and a second Enter must not run the item again.
             let item = items_ref.take().into_iter().nth(idx as usize);
             if let Some(chosen) = item {
@@ -286,16 +291,16 @@ pub fn open_magic_bar(
             if len == 0 {
                 return glib::Propagation::Proceed;
             }
-            let current = listbox.selected_row().map_or(0, |r| r.index());
+            let current = listbox.selected_row().map(|r| r.index());
             if key == gdk::keys::constants::Down {
-                let next = (current + 1) % len;
+                let next = current.map_or(0, |current| (current + 1) % len);
                 if let Some(row) = listbox.row_at_index(next) {
                     listbox.select_row(Some(&row));
                 }
                 return glib::Propagation::Stop;
             }
             if key == gdk::keys::constants::Up {
-                let prev = (current - 1 + len) % len;
+                let prev = (current.unwrap_or(0) - 1 + len) % len;
                 if let Some(row) = listbox.row_at_index(prev) {
                     listbox.select_row(Some(&row));
                 }
@@ -389,7 +394,9 @@ fn build_item_icon(
         MagicBarAction::OpenSettings => Icon::Settings,
         MagicBarAction::OpenDownloads => Icon::Download,
         MagicBarAction::OpenPanel(PanelPage::Todos) | MagicBarAction::ShowTodo(_) => Icon::Todo,
-        MagicBarAction::OpenPanel(PanelPage::Snippets) => Icon::Snippet,
+        MagicBarAction::OpenPanel(PanelPage::Snippets) | MagicBarAction::InsertSnippet(_) => {
+            Icon::Snippet
+        }
         MagicBarAction::AddTodo { linked: true, .. } => Icon::Globe,
         MagicBarAction::AddTodo { .. } | MagicBarAction::WriteTodo => Icon::Plus,
         MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,

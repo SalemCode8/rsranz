@@ -237,11 +237,16 @@ impl AppController {
     fn link_to(&self, view: ViewId) -> Option<PageLink> {
         let (_, service_id) = self.origin_of(&view)?;
         let source = source(service_id.as_deref(), &self.address_of(&view)?)?;
-        let name = match &view {
-            ViewId::Service(id) => self.service_name(Some(id))?.to_string(),
-            ViewId::Page(_) => self.site_of(&view)?,
-        };
+        let name = self.name_of(&view)?;
         Some(PageLink { view, name, source })
+    }
+
+    /// The service, or the site of a tab or a preview.
+    pub(super) fn name_of(&self, view: &ViewId) -> Option<String> {
+        match view {
+            ViewId::Service(id) => self.service_name(Some(id)).map(str::to_string),
+            ViewId::Page(_) => self.site_of(view),
+        }
     }
 
     /// All open todos for the Magic Bar. The panel tells why there are none if reading them fails.
