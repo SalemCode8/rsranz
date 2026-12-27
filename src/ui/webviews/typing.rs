@@ -1,4 +1,4 @@
-//! Puts text into a page the way an input method does. No script runs, and the clipboard stays as
+//! Puts text into a page the way an input method does. No script writes it, and the clipboard stays as
 //! it is.
 
 use std::cell::{Cell, RefCell};
@@ -8,8 +8,8 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use webkit2gtk::{
-    EditorStateExt, InputHints, InputMethodContext, InputMethodContextExt, InputPurpose, LoadEvent, WebView,
-    WebViewExt,
+    EditorStateExt, InputHints, InputMethodContext, InputMethodContextExt, InputPurpose,
+    JavascriptResult, LoadEvent, WebView, WebViewExt,
 };
 
 use super::{give_keyboard, match_shell_shortcut};
@@ -31,13 +31,30 @@ const NO_FIELD_YET: InputHints = InputHints::LOWERCASE.union(InputHints::UPPERCA
 /// another. A field that is almost full can lose its last two characters to this.
 const SEED: &str = ";;";
 
+/// The page cannot change what the names in it mean.
+pub const SCRIPT_WORLD: &str = "switchboard";
+/// The number of the frame of another site that has the cursor. One inside a closed component is not
+/// seen.
+const FIND_FRAME: &str = "
+    (function find(page) {
+        let field = page.activeElement;
+        while (field?.shadowRoot) field = field.shadowRoot.activeElement;
+        if (field?.contentDocument) return find(field.contentDocument);
+        const frames = field?.getRootNode().querySelectorAll('iframe, frame, object, embed');
+        return Array.from(frames ?? []).indexOf(field);
+    })(document)";
+const NO_FRAME: &str = "-1";
+
 type OnDone = Box<dyn FnOnce(bool)>;
+/// The frame that had the cursor, once the page has told it.
+pub type CursorFrame = Rc<RefCell<Option<String>>>;
 
 struct Typing {
     view: glib::WeakRef<WebView>,
     is_on_site: Box<dyn Fn() -> bool>,
     typed: usize,
     had_selection: bool,
+    frame: CursorFrame,
     text: String,
     report: RefCell<Option<(InputMethodContext, glib::SignalHandlerId)>>,
     /// They watch the window of the page until the first key after the end.
@@ -55,12 +72,13 @@ struct Typing {
 /// Replaces the `typed` characters before the cursor of the page with `text`. `on_done(false)`:
 /// nothing was inserted. The page must be on screen and gets the keyboard, unless the user has gone on
 /// to something else by then. Nothing is inserted in that case, and `on_done` does not run.
-/// `had_selection` tells whether the text also replaces what is selected, and `is_on_site` whether the
-/// page has not moved to another site.
+/// `had_selection` tells whether the text also replaces what is selected, `frame` where the characters
+/// were typed, and `is_on_site` whether the page has not moved to another site.
 pub fn type_into(
     view: &WebView,
     typed: usize,
     had_selection: bool,
+    frame: CursorFrame,
     text: &str,
     is_on_site: impl Fn() -> bool + 'static,
     on_done: impl FnOnce(bool) + 'static,
@@ -70,6 +88,7 @@ pub fn type_into(
         is_on_site: Box::new(is_on_site),
         typed,
         had_selection,
+        frame,
         text: text.to_string(),
         report: RefCell::default(),
         handlers: RefCell::default(),
@@ -92,6 +111,26 @@ pub fn type_into(
         }
     });
     typing.start();
+}
+
+fn find_frame(view: &WebView, on_answer: impl FnOnce(Option<String>) + 'static) {
+    let done = move |answer: Result<JavascriptResult, glib::Error>| {
+        let frame = answer.ok().and_then(|answer| answer.js_value());
+        on_answer(frame.map(|frame| frame.to_string()));
+    };
+    view.run_javascript_in_world(FIND_FRAME, SCRIPT_WORLD, gio::Cancellable::NONE, done);
+}
+
+/// Asks the page for the frame that has the cursor now.
+pub fn note_frame(view: &WebView) -> CursorFrame {
+    let noted = CursorFrame::default();
+    find_frame(view, {
+        let noted = Rc::clone(&noted);
+        move |frame| {
+            noted.replace(frame);
+        }
+    });
+    noted
 }
 
 pub fn has_selected_text(view: &WebView) -> bool {
@@ -260,14 +299,27 @@ impl Typing {
         if is_other_field || is_selected_by_page {
             return self.end(false);
         }
-        let needs_seed = self.typed == 0 && self.text.contains('\n') && is_plain;
-        if !needs_seed {
-            let typed = self.typed;
-            return self.replace(typed);
+        if self.typed > 0 {
+            return self.replace_trigger(&view);
+        }
+        if !is_plain || !self.text.contains('\n') {
+            return self.replace(0);
         }
         commit(&view, SEED);
         self.is_seeded.set(true);
         self.after_answer(|typing| typing.replace(SEED.len()));
+    }
+
+    /// While the user chooses, a frame of another site can take the cursor from the page.
+    fn replace_trigger(self: Rc<Self>, view: &WebView) {
+        find_frame(view, move |frame| {
+            let is_in_page = frame.as_deref() == Some(NO_FRAME);
+            if is_in_page || (frame.is_some() && frame == *self.frame.borrow()) {
+                self.replace(self.typed);
+            } else {
+                self.end(false);
+            }
+        });
     }
 
     /// Some editors lose text if the characters are deleted first.

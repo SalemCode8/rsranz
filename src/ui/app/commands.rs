@@ -15,7 +15,7 @@ use crate::platform::uri::{parse_link, LinkRequest, LINKED_APPS};
 use crate::ui::dialogs::open_question_dialog;
 use crate::ui::magic_bar::{open_magic_bar, MagicBarInput};
 use crate::ui::todos::PageLink;
-use crate::ui::webviews::ViewId;
+use crate::ui::webviews::{note_frame, ViewId};
 
 fn open_dialog() -> Option<gtk::Window> {
     gtk::Window::list_toplevels()
@@ -190,6 +190,7 @@ impl AppController {
             // The snippet takes the place of the semicolons.
             target.typed = 2;
             target.had_selection = false;
+            target.frame = target.view().map(|view| note_frame(&view)).unwrap_or_default();
             PageBefore { link: c.page_to_link(), target: Some(target) }
         };
         Self::show_magic_bar(ctrl, "/", page);

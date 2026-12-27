@@ -18,6 +18,7 @@ use crate::domain::types::{PanelPage, TranslationSettings};
 use crate::platform::http;
 use crate::platform::secrets::{SecretError, SecretStore};
 use crate::ui::translation::{SetupAction, SetupPage, TranslationAction};
+use crate::ui::webviews::SCRIPT_WORLD;
 
 /// An AI model on this computer can be slow.
 const TIME_LIMIT: Duration = Duration::from_secs(120);
@@ -27,8 +28,6 @@ const MAX_READ: Duration = Duration::from_secs(2);
 /// A bit more than the 5 s after which WebKit itself ends the "user activation" of a page.
 const MAX_ACTIVATION: Duration = Duration::from_secs(6);
 
-/// The page cannot change what the names in it mean.
-const SCRIPT_WORLD: &str = "switchboard";
 /// The selection is in the frame or component with the keyboard. An error, such as for a frame of
 /// another site, would go to the `onerror` of the page.
 const READ_SELECTION: &str = "

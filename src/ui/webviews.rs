@@ -31,7 +31,7 @@ use crate::platform::webkit_features::settings_without_worker_notifications;
 use crate::ui::favicon::{decode_icon, icon_surface, IconChange};
 
 pub use pages::PageEvent;
-pub use typing::{has_selected_text, type_into};
+pub use typing::{has_selected_text, note_frame, type_into, CursorFrame, SCRIPT_WORLD};
 
 /// Marks the boxes in which a find bar can sit above the page.
 pub const FIND_HOST_CLASS: &str = "find-host";

@@ -14,7 +14,7 @@ use crate::ui::dialogs::open_question_dialog;
 use crate::ui::snippets::{
     open_fill_dialog, open_snippet_dialog, SnippetAction, SnippetDialogAction,
 };
-use crate::ui::webviews::{has_selected_text, type_into};
+use crate::ui::webviews::{has_selected_text, type_into, CursorFrame};
 
 /// The page that gets a snippet. It is fixed before the user chooses one.
 #[derive(Clone)]
@@ -27,6 +27,8 @@ pub(super) struct SnippetTarget {
     pub(super) typed: usize,
     /// Whether it also replaces what the user had selected.
     pub(super) had_selection: bool,
+    /// Where `;;` was typed.
+    pub(super) frame: CursorFrame,
 }
 
 impl SnippetTarget {
@@ -57,7 +59,8 @@ impl AppController {
         let origin = page.origin()?;
         let had_selection = has_selected_text(view);
         let (view, page) = (view.downgrade(), Rc::downgrade(&page));
-        Some(SnippetTarget { view, page, name, origin, typed: 0, had_selection })
+        let frame = CursorFrame::default();
+        Some(SnippetTarget { view, page, name, origin, typed: 0, had_selection, frame })
     }
 
     /// All snippets for the Magic Bar. The panel tells why there are none if reading them fails.
@@ -143,7 +146,7 @@ impl AppController {
             return Self::offer_copy(ctrl, reason, text, &target);
         }
         let (view, typed, typed_text) = (target.view(), target.typed, text.clone());
-        let had_selection = target.had_selection;
+        let (had_selection, frame) = (target.had_selection, Rc::clone(&target.frame));
         let is_on_site = {
             let target = target.clone();
             move || target.is_on_site()
@@ -165,7 +168,9 @@ impl AppController {
             }
         };
         match view {
-            Some(view) => type_into(&view, typed, had_selection, &typed_text, is_on_site, on_done),
+            Some(view) => {
+                type_into(&view, typed, had_selection, frame, &typed_text, is_on_site, on_done);
+            }
             None => on_done(false),
         }
     }
