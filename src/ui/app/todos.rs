@@ -70,7 +70,7 @@ impl AppController {
                     // The reminders open the file, too, and the next start knows nothing of this.
                     let weak = self.self_ref.as_ref().map(Rc::downgrade);
                     glib::idle_add_local_once(move || {
-                        if let Some(ctrl) = weak.and_then(|weak| weak.upgrade()) {
+                        if let Some(ctrl) = weak.and_then(|weak| Self::while_running(&weak)) {
                             let page = ctrl.borrow().panel.page();
                             Self::show_panel(&ctrl, page);
                         }
@@ -130,7 +130,7 @@ impl AppController {
     fn show_todos_soon(ctrl: &Rc<RefCell<Self>>) {
         let weak = Rc::downgrade(ctrl);
         glib::idle_add_local_once(move || {
-            if let Some(ctrl) = weak.upgrade() {
+            if let Some(ctrl) = Self::while_running(&weak) {
                 Self::show_todos(&ctrl);
             }
         });
