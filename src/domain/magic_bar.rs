@@ -111,6 +111,9 @@ pub struct Library {
 const MAX_ITEMS: usize = 30;
 /// The most that letters get which are not a part of a word. What the user saved needs more.
 const MAX_FUZZY_SCORE: u32 = 25;
+/// Below all that a part of a word gets elsewhere. Enter must not put a private text into a page when
+/// the user means a service.
+const MAX_SNIPPET_SCORE: u32 = 30;
 
 pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     let trimmed = raw.trim_start();
@@ -1050,7 +1053,8 @@ pub fn build_magic_bar_items(
     let recent_set: HashSet<&str> = recent_ids.iter().map(String::as_str).collect();
     let active_ws_ids: HashSet<&str> = ws_services.iter().map(|s| s.id.as_str()).collect();
 
-    let mut scored: Vec<(u32, MagicBarItem)> = Vec::new();
+    // The second number only counts among the snippets.
+    let mut scored: Vec<((u32, u32), MagicBarItem)> = Vec::new();
     let candidates = service_items
         .into_iter()
         .filter(|_| allow_services)
@@ -1078,7 +1082,7 @@ pub fn build_magic_bar_items(
                 boost += 6;
             }
         }
-        scored.push((base + boost, item));
+        scored.push(((base + boost, 0), item));
     }
     let is_allowed = |item: &&MagicBarItem| match item.group {
         MagicBarGroup::Snippets => allow_snippets,
@@ -1089,12 +1093,22 @@ pub fn build_magic_bar_items(
         if base > MAX_FUZZY_SCORE {
             let boost = if recent_set.contains(item.id.as_str()) { 5 } else { 0 };
             // A service that matches as well comes first.
-            scored.push((base * 7 / 10 + boost, item.clone()));
+            let score = base * 7 / 10 + boost;
+            let score = match item.group {
+                MagicBarGroup::Snippets => (score.min(MAX_SNIPPET_SCORE), score),
+                _ => (score, 0),
+            };
+            scored.push((score, item.clone()));
         }
     }
 
-    // "add" and Enter goes on to add a service.
-    let is_later = |item: &MagicBarItem| item.action == MagicBarAction::WriteTodo;
+    let is_later = |item: &MagicBarItem| match item.action {
+        // "add" and Enter goes on to add a service.
+        MagicBarAction::WriteTodo => true,
+        // "panel" and Enter opens the same page as F9.
+        MagicBarAction::OpenPanel(page) => page != state.settings.panel_page,
+        _ => false,
+    };
     scored.sort_by(|(a_score, a), (b_score, b)| {
         (b_score, is_later(a), &a.title).cmp(&(a_score, is_later(b), &b.title))
     });
@@ -1343,6 +1357,42 @@ mod tests {
         // Each of them goes into the same page.
         for query in ["slack", "/slack", "/insert into"] {
             assert!(!actions(&state, &library, &[], query).iter().any(is_snippet), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_snippet_comes_after_all_that_opens_something() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let mut service = |name: &str| {
+            let id = state
+                .create_service(name, "a.example", None, "", "", true, &mut make_id)
+                .unwrap();
+            MagicBarAction::ActivateService(id)
+        };
+        let (gmail, telegram) = (service("Gmail"), service("Telegram"));
+        let library = snippets(&[
+            ("Address", "Many greetings"),
+            ("Greeting", "Hello"),
+            ("Mailing address", "Main Street 1"),
+        ]);
+        let recent = ["snippet:Mailing address", "snippet:Greeting"];
+        for (query, first, snippet) in [
+            ("mail", &gmail, "Mailing address"),
+            ("gr", &telegram, "Greeting"),
+            ("todos", &MagicBarAction::OpenPanel(PanelPage::Todos), ""),
+        ] {
+            let found = actions(&state, &library, &recent, query);
+            assert_eq!(&found[0], first, "{query}");
+            assert!(snippet.is_empty() || found.contains(&insert(snippet)), "{query}");
+        }
+        // The letters of "Gmail" are not a part of a word there.
+        for query in ["mailing", "/mail"] {
+            assert_eq!(actions(&state, &library, &[], query)[0], insert("Mailing address"), "{query}");
+        }
+        // A name counts more than the text.
+        for query in ["greeting", "/greet"] {
+            assert_eq!(actions(&state, &library, &[], query)[0], insert("Greeting"), "{query}");
         }
     }
 
@@ -1598,6 +1648,22 @@ mod tests {
                     assert_eq!(found.title, page.title());
                     assert_eq!(found.shortcut.as_deref(), (page == last_page).then_some("F9"));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn what_all_pages_of_the_panel_match_opens_the_one_of_its_key() {
+        let mut state = AppState::initial_with_id(seq_id());
+        for page in PanelPage::ALL {
+            state.settings.panel_page = page;
+            for query in ["panel", ">panel", "side p", "side panel", "your"] {
+                let res = build(&state, &HashMap::new(), &[], query);
+                assert_eq!(res.items[0].action, MagicBarAction::OpenPanel(page), "{query}");
+            }
+            for (query, named) in [("to", PanelPage::Todos), ("sn", PanelPage::Snippets)] {
+                let res = build(&state, &HashMap::new(), &[], query);
+                assert_eq!(res.items[0].action, MagicBarAction::OpenPanel(named), "{query}");
             }
         }
     }
