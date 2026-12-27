@@ -30,9 +30,10 @@ pub fn popover_at(button: &gtk::Button) -> gtk::Popover {
     let pop = gtk::Popover::new(Some(button));
     let weak = pop.downgrade();
     // Otherwise GTK uses it after it was freed, once the window gets the keyboard back. When the button
-    // is destroyed, it has already left the window, and this has no effect any more.
+    // is destroyed, it has already left the window, and this has no effect any more. While the whole
+    // window is hidden, it would leave the window without clicks and keys.
     button.connect_unmap(move |_| {
-        if let Some(pop) = weak.upgrade() {
+        if let Some(pop) = weak.upgrade().filter(|pop| pop.is_visible()) {
             pop.set_modal(false);
         }
     });
