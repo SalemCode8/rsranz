@@ -11,7 +11,7 @@ use super::quiet::unix_now;
 use super::AppController;
 use crate::database::{Database, DatabaseError, Recovered};
 use crate::domain::magic_bar::{todo_item, MagicBarItem};
-use crate::domain::todos::{clean_title, due_text, reminder_text, source, step, Source};
+use crate::domain::todos::{clean_title, due_text, reminder_text, source, step, Source, TodoList};
 use crate::domain::types::PanelPage;
 use crate::ui::dialogs::{open_confirm_dialog, open_name_dialog, open_todo_dialog, TodoDialogAction};
 use crate::ui::todos::{PageLink, TodoAction};
@@ -382,9 +382,9 @@ impl AppController {
                     return Ok(());
                 };
                 if matches!(action, TodoAction::RenameList) {
-                    Self::name_list(ctrl, Some(&list.name));
+                    Self::name_list(ctrl, Some(&list));
                 } else {
-                    Self::confirm_delete_list(ctrl, &list.name, todos.len());
+                    Self::confirm_delete_list(ctrl, &list, todos.len());
                 }
             }
             TodoAction::ToggleDone => {
@@ -396,38 +396,39 @@ impl AppController {
         Ok(())
     }
 
-    /// Asks for the name of a new list, or of the one on screen if there is a `current` name.
-    fn name_list(ctrl: &Rc<RefCell<Self>>, current: Option<&str>) {
+    /// Asks for the name of a new list, or of the `current` one. A reminder can put another list on
+    /// screen meanwhile.
+    fn name_list(ctrl: &Rc<RefCell<Self>>, current: Option<&TodoList>) {
         let window = ctrl.borrow().window.clone();
         let title = if current.is_some() { "Rename list" } else { "New list" };
-        let is_new = current.is_none();
+        let id = current.map(|list| list.id);
         let ctrl = Rc::clone(ctrl);
-        open_name_dialog(&window, title, "Name", current, move |name| {
+        let name = current.map(|list| list.name.as_str());
+        open_name_dialog(&window, title, "Name", name, move |name| {
             let Some(name) = clean_title(name) else {
                 return;
             };
             let page = Rc::clone(&ctrl.borrow().todos);
             let saved = ctrl.borrow_mut().with_database(|database| {
-                if is_new {
-                    page.list.set(database.add_list(&name)?);
-                    return Ok(());
+                if let Some(id) = id {
+                    return database.rename_list(id, &name);
                 }
-                database.rename_list(page.list.get(), &name)
+                page.list.set(database.add_list(&name)?);
+                Ok(())
             });
             page.say(saved.err().as_deref());
             Self::show_todos_soon(&ctrl);
         });
     }
 
-    fn confirm_delete_list(ctrl: &Rc<RefCell<Self>>, name: &str, todos: usize) {
+    fn confirm_delete_list(ctrl: &Rc<RefCell<Self>>, list: &TodoList, todos: usize) {
         let window = ctrl.borrow().window.clone();
         let ctrl = Rc::clone(ctrl);
-        let title = format!("Delete {name}?");
+        let (id, title) = (list.id, format!("Delete {}?", list.name));
         let message = list_question(todos);
         open_confirm_dialog(window.upcast_ref(), &title, &message, "Delete list", move || {
             let page = Rc::clone(&ctrl.borrow().todos);
-            let deleted =
-                ctrl.borrow_mut().with_database(|database| database.delete_list(page.list.get()));
+            let deleted = ctrl.borrow_mut().with_database(|database| database.delete_list(id));
             page.say(deleted.err().as_deref());
             Self::show_todos_soon(&ctrl);
         });
