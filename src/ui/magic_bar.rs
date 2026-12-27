@@ -108,11 +108,13 @@ pub fn open_magic_bar(
         let runtime = runtime.clone();
         let favicons = favicons.clone();
         let recent_ids = recent_ids.clone();
+        let adjustment = scrolled.vadjustment();
 
         move |raw_query: &str| {
             for child in listbox.children() {
                 listbox.remove(&child);
             }
+            adjustment.set_value(0.0);
             let result = build_magic_bar_items(&state, &runtime, &recent_ids, &library, raw_query);
             match result.mode {
                 MagicBarMode::All => mode_chip.hide(),
@@ -265,7 +267,7 @@ pub fn open_magic_bar(
     }
 
     {
-        let listbox = listbox.clone();
+        let (listbox, adjustment) = (listbox.clone(), scrolled.vadjustment());
         let items_ref = Rc::clone(&items_ref);
         let activate_selected = activate_selected.clone();
         let win_weak = win.downgrade();
@@ -292,21 +294,18 @@ pub fn open_magic_bar(
                 return glib::Propagation::Proceed;
             }
             let current = listbox.selected_row().map(|r| r.index());
-            if key == gdk::keys::constants::Down {
-                let next = current.map_or(0, |current| (current + 1) % len);
-                if let Some(row) = listbox.row_at_index(next) {
-                    listbox.select_row(Some(&row));
-                }
-                return glib::Propagation::Stop;
+            let next = match key {
+                keys::Down => current.map_or(0, |current| (current + 1) % len),
+                keys::Up => (current.unwrap_or(0) - 1 + len) % len,
+                _ => return glib::Propagation::Proceed,
+            };
+            if let Some(row) = listbox.row_at_index(next) {
+                listbox.select_row(Some(&row));
+                let area = row.allocation();
+                let (top, bottom) = (area.y(), area.y() + area.height());
+                adjustment.clamp_page(top.into(), bottom.into());
             }
-            if key == gdk::keys::constants::Up {
-                let prev = (current.unwrap_or(0) - 1 + len) % len;
-                if let Some(row) = listbox.row_at_index(prev) {
-                    listbox.select_row(Some(&row));
-                }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
+            glib::Propagation::Stop
         });
     }
 
