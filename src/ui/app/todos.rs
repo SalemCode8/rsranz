@@ -62,6 +62,9 @@ impl AppController {
                 let (database, recovered) = opened.map_err(|err| err.to_string())?;
                 if let Some(recovered) = &recovered {
                     let text = recovery_text(recovered);
+                    // Later it would take the text back, if the file could not be opened before.
+                    self.todos.turn_on();
+                    self.snippets.turn_on();
                     self.todos.say(Some(&text));
                     self.snippets.say(Some(&text));
                     // The reminders open the file, too, and the next start knows nothing of this.
