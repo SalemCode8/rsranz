@@ -12,7 +12,7 @@ use webkit2gtk::{
     WebViewExt,
 };
 
-use super::give_keyboard;
+use super::{give_keyboard, match_shell_shortcut};
 use crate::domain::permissions::origin_of;
 use crate::domain::snippets::InlineTrigger;
 
@@ -37,12 +37,20 @@ struct Typing {
     typed: usize,
     text: String,
     report: RefCell<Option<(InputMethodContext, glib::SignalHandlerId)>>,
+    /// They watch the window of the page until the first key after the end.
+    handlers: RefCell<Vec<glib::SignalHandlerId>>,
+    /// Whether that window has had the keyboard since the snippet was chosen.
+    was_active: Cell<bool>,
+    has_press: Cell<bool>,
+    /// The keys that the user has pressed since then.
+    held: RefCell<Vec<gdk::EventKey>>,
     /// `None` once the end is known. Steps that come later do nothing.
     on_done: RefCell<Option<OnDone>>,
 }
 
 /// Replaces the `typed` characters before the cursor of the page with `text`. `on_done(false)`:
-/// nothing was inserted. The page must be on screen and gets the keyboard.
+/// nothing was inserted. The page must be on screen and gets the keyboard, unless the user has gone on
+/// to something else by then. Nothing is inserted in that case, and `on_done` does not run.
 pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(bool) + 'static) {
     let typing = Rc::new(Typing {
         view: view.downgrade(),
@@ -50,8 +58,15 @@ pub fn type_into(view: &WebView, typed: usize, text: &str, on_done: impl FnOnce(
         typed,
         text: text.to_string(),
         report: RefCell::default(),
+        handlers: RefCell::default(),
+        was_active: Cell::default(),
+        has_press: Cell::default(),
+        held: RefCell::default(),
         on_done: RefCell::new(Some(Box::new(on_done))),
     });
+    if let Some(window) = window_of(view) {
+        typing.watch(&window);
+    }
     glib::timeout_add_local_once(MAX_WAIT, {
         let typing = Rc::clone(&typing);
         move || typing.end(false)
@@ -68,6 +83,51 @@ fn window_of(view: &WebView) -> Option<gtk::Window> {
 }
 
 impl Typing {
+    fn watch(self: &Rc<Self>, window: &gtk::Window) {
+        self.was_active.set(window.is_active());
+        let on_active = window.connect_is_active_notify({
+            let typing = Rc::clone(self);
+            move |_| typing.was_active.set(true)
+        });
+        let on_press = window.connect_key_press_event({
+            let typing = Rc::clone(self);
+            move |window, event| {
+                typing.has_press.set(true);
+                if typing.on_done.borrow().is_none() {
+                    for handler in typing.handlers.take() {
+                        window.disconnect(handler);
+                    }
+                }
+                typing.hold(window, event)
+            }
+        });
+        let on_release = window.connect_key_release_event({
+            let typing = Rc::clone(self);
+            move |window, event| {
+                // The key that chose the snippet. Some chats send when Enter is released.
+                if !typing.has_press.get() {
+                    return glib::Propagation::Stop;
+                }
+                typing.hold(window, event)
+            }
+        });
+        self.handlers.replace(vec![on_active, on_press, on_release]);
+    }
+
+    /// Keeps a key for the page back until the text is there.
+    fn hold(&self, window: &gtk::Window, event: &gdk::EventKey) -> glib::Propagation {
+        let is_for_page = |view: WebView| {
+            view.is_mapped() && window.focused_widget().is_none_or(|focus| focus == view)
+        };
+        let is_held = self.on_done.borrow().is_some()
+            && self.view.upgrade().is_some_and(is_for_page)
+            && match_shell_shortcut(event).is_none();
+        if is_held {
+            self.held.borrow_mut().push(event.clone());
+        }
+        is_held.into()
+    }
+
     /// Ends the wait if the page is gone or has moved to another site.
     fn view(&self) -> Option<WebView> {
         let is_waiting = self.on_done.borrow().is_some();
@@ -92,9 +152,30 @@ impl Typing {
         // A handler that stays would put the text into a later field.
         self.stop_listening();
         let on_done = self.on_done.take();
-        if let Some(on_done) = on_done {
+        let held = self.held.take();
+        if let Some(view) = self.view.upgrade().filter(|_| is_done) {
+            for key in held {
+                view.event(&key);
+            }
+        }
+        // A dialog would get what the user is typing elsewhere.
+        if let Some(on_done) = on_done.filter(|_| is_done || !self.has_user_left()) {
             on_done(is_done);
         }
+    }
+
+    /// A slow page can keep the snippet waiting while the user goes on somewhere else.
+    fn has_user_left(&self) -> bool {
+        let Some(view) = self.view.upgrade() else {
+            return false;
+        };
+        let Some(window) = window_of(&view).filter(|_| view.is_mapped()) else {
+            return true;
+        };
+        // A second click on "Insert" leaves the keyboard on that button.
+        let is_elsewhere = |focus: gtk::Widget| focus != view && !focus.is::<gtk::Button>();
+        window.focused_widget().is_some_and(is_elsewhere)
+            || (self.was_active.get() && !window.is_active())
     }
 
     /// Goes on when the page has handled everything until now.
@@ -118,7 +199,8 @@ impl Typing {
         let Some(view) = self.view() else {
             return;
         };
-        let Some(context) = view.input_method_context() else {
+        let context = view.input_method_context().filter(|_| !self.has_user_left());
+        let Some(context) = context else {
             return self.end(false);
         };
         context.set_input_hints(NO_FIELD_YET);
