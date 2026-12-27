@@ -189,6 +189,16 @@ pub fn destination(settings: &TranslationSettings) -> Option<String> {
     Some(url[Position::BeforeHost..Position::AfterPort].to_string())
 }
 
+/// How the user knows the one that gets the text, or nothing while no service is set up.
+pub fn service_name(settings: &TranslationSettings) -> Option<String> {
+    let server = destination(settings)?;
+    Some(match settings.provider? {
+        Provider::DeepL => "DeepL".to_string(),
+        Provider::Anthropic => "Claude".to_string(),
+        Provider::LibreTranslate | Provider::OpenAi => server,
+    })
+}
+
 fn main_part(code: &str) -> &str {
     code.split(['-', '_']).next().unwrap_or_default()
 }
@@ -357,6 +367,26 @@ fn translation(text: &str, detected: Option<&str>) -> Result<Translation, Transl
 /// Drops the characters that no text needs. One of them, NUL, makes GTK panic.
 pub fn clean(text: &str) -> String {
     text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "")
+}
+
+/// What the user selected in a page.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub text: String,
+    /// Whether only the first `MAX_CHARS` characters are left.
+    pub is_cut: bool,
+}
+
+/// `None` if there is nothing to translate in what the page gave.
+pub fn selection(raw: &str) -> Option<Selection> {
+    let mut text = clean(raw);
+    // WebKit gives these for the characters of a password.
+    if text.chars().all(|c| c.is_whitespace() || matches!(c, '•' | '◦' | '■')) {
+        return None;
+    }
+    let end = text.char_indices().nth(MAX_CHARS).map(|(end, _)| end);
+    text.truncate(end.unwrap_or(text.len()));
+    Some(Selection { text, is_cut: end.is_some() })
 }
 
 #[cfg(test)]
@@ -727,6 +757,45 @@ mod tests {
         assert_eq!(clean("a\0b\r\n\tc\u{7}\u{9b}"), "ab\n\tc");
         let right_to_left = "\u{202b}שלום\u{202c} مرحبا\u{200f}";
         assert_eq!(clean(right_to_left), right_to_left);
+    }
+
+    #[test]
+    fn a_selection_is_cut_after_what_one_translation_takes() {
+        let whole = |text: &str| Some(Selection { text: text.to_string(), is_cut: false });
+        assert_eq!(selection("Guten\0 Tag\r\n"), whole("Guten Tag\n"));
+        assert_eq!(selection("12 €"), whole("12 €"));
+        let longest = "😀".repeat(MAX_CHARS);
+        assert_eq!(selection(&longest), whole(&longest));
+        // A script counts an emoji twice, and can leave half of one at the end.
+        let too_long = format!("{longest}\u{fffd}");
+        assert_eq!(selection(&too_long), Some(Selection { text: longest, is_cut: true }));
+    }
+
+    #[test]
+    fn a_selection_without_a_text_or_from_a_password_field_is_none() {
+        for raw in ["", " \n\t", "\0", "••••••", "••• •••\n", "◦◦", "■"] {
+            assert_eq!(selection(raw), None, "{raw:?}");
+        }
+        assert!(selection("• First point").is_some());
+    }
+
+    #[test]
+    fn the_name_of_a_service_tells_who_gets_the_text() {
+        let own = "https://a.test:8443/base";
+        for (provider, address, name) in [
+            (Provider::DeepL, "https://api-free.deepl.com", "DeepL"),
+            (Provider::Anthropic, "https://api.anthropic.com", "Claude"),
+            (Provider::LibreTranslate, own, "a.test:8443"),
+            (Provider::OpenAi, own, "a.test:8443"),
+        ] {
+            assert_eq!(service_name(&settings(provider, address)).as_deref(), Some(name));
+        }
+        let no_key = TranslationSettings {
+            has_key: false,
+            ..settings(Provider::DeepL, "https://api.deepl.com")
+        };
+        assert_eq!(service_name(&no_key), None);
+        assert_eq!(service_name(&TranslationSettings::default()), None);
     }
 
     #[test]

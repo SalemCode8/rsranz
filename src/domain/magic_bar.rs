@@ -3,8 +3,10 @@ use std::collections::{HashMap, HashSet};
 use super::quiet::QuietChoice;
 use super::snippets::Snippet;
 use super::todos::{clean_title, Todo, MAX_TITLE};
+use super::translation::{destination, service_name};
 use super::types::{
     hostname_of, normalize_service_url, AppState, BadgeCounts, PanelPage, ServiceRuntime, ThemeMode,
+    TranslationSettings,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,8 @@ pub enum MagicBarAction {
     /// Opens the bar for the text of a new todo.
     WriteTodo,
     InsertSnippet(String),
+    /// Sends what the user selected in the page.
+    Translate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,10 +97,13 @@ pub struct MagicBarResult {
 }
 
 impl MagicBarResult {
-    /// Whether nothing is chosen yet, so that no snippet goes into the page by mistake.
+    /// Whether nothing is chosen yet, so that no snippet goes into the page by mistake, and no
+    /// selection out of it.
     pub fn needs_choice(&self) -> bool {
-        let first = self.items.first();
-        self.query.is_empty() && first.is_some_and(|item| item.group == MagicBarGroup::Snippets)
+        let is_private = |item: &MagicBarItem| {
+            item.group == MagicBarGroup::Snippets || item.action == MagicBarAction::Translate
+        };
+        self.query.is_empty() && self.items.first().is_some_and(is_private)
     }
 }
 
@@ -106,6 +113,8 @@ pub struct Library {
     pub items: Vec<MagicBarItem>,
     /// Name of the page in use, "Slack" or a host.
     pub page: Option<String>,
+    /// Only while text is selected in that page.
+    pub translate: Option<MagicBarItem>,
 }
 
 const MAX_ITEMS: usize = 30;
@@ -114,6 +123,8 @@ const MAX_FUZZY_SCORE: u32 = 25;
 /// Below all that a part of a word gets elsewhere. Enter must not put a private text into a page when
 /// the user means a service.
 const MAX_SNIPPET_SCORE: u32 = 30;
+/// Fewer letters are easy to type by mistake, and Enter then sends what is selected.
+const MIN_TRANSLATE_QUERY: usize = 3;
 
 pub fn parse_magic_bar_query(raw: &str) -> (MagicBarMode, String) {
     let trimmed = raw.trim_start();
@@ -180,8 +191,8 @@ fn score_single(query_lower: &str, target_raw: &str) -> u32 {
 /// How well an item matches, before what the app knows about its use.
 fn score_item(query: &str, item: &MagicBarItem) -> u32 {
     let mut extras = item.keywords.clone();
-    // All snippets name the same page there.
-    if item.group != MagicBarGroup::Snippets {
+    // All snippets name the same page there, and a selection does as well.
+    if item.group != MagicBarGroup::Snippets && item.action != MagicBarAction::Translate {
         extras.push(item.subtitle.clone());
     }
     score_match(query, &item.title, &extras)
@@ -303,6 +314,24 @@ pub fn snippet_item(snippet: &Snippet, page: &str) -> MagicBarItem {
         status_tag: None,
         action: MagicBarAction::InsertSnippet(snippet.id.clone()),
     }
+}
+
+/// `page` is the name of the one with the selection. `None` while no service is set up.
+pub fn translate_item(settings: &TranslationSettings, page: &str) -> Option<MagicBarItem> {
+    let (service, server) = (service_name(settings)?, destination(settings)?);
+    Some(MagicBarItem {
+        id: "act:translate-selection".to_string(),
+        group: MagicBarGroup::Actions,
+        title: format!("Translate selection with {service}"),
+        subtitle: format!("Sends the selected text of {page} to {server}"),
+        keywords: vec!["translation".to_string()],
+        badge: None,
+        dot_color: None,
+        monogram: None,
+        shortcut: None,
+        status_tag: None,
+        action: MagicBarAction::Translate,
+    })
 }
 
 /// What `+` and a text offer.
@@ -619,6 +648,7 @@ pub fn build_magic_bar_items(
             action: MagicBarAction::OpenSettings,
         },
     ];
+    action_items.extend(library.translate.clone());
 
     let quiet_choices: &[QuietChoice] = if state.settings.do_not_disturb {
         &[QuietChoice::Off]
@@ -1075,9 +1105,17 @@ pub fn build_magic_bar_items(
         .chain(action_items.into_iter().filter(|_| allow_actions));
 
     let translate = MagicBarAction::OpenPanel(PanelPage::Translate);
+    let is_translate =
+        |item: &MagicBarItem| item.action == translate || item.action == MagicBarAction::Translate;
     for item in candidates {
         let base = score_item(&query, &item);
-        if base == 0 || (item.action == translate && base <= MAX_FUZZY_SCORE) {
+        if base == 0 || (is_translate(&item) && base <= MAX_FUZZY_SCORE) {
+            continue;
+        }
+        if item.action == MagicBarAction::Translate {
+            if query.chars().count() >= MIN_TRANSLATE_QUERY {
+                scored.push(((base.min(MAX_SNIPPET_SCORE), base), item));
+            }
             continue;
         }
         let mut boost = 0u32;
@@ -1118,7 +1156,7 @@ pub fn build_magic_bar_items(
 
     let is_page = |item: &MagicBarItem| matches!(item.action, MagicBarAction::OpenPanel(_));
     let has_other = |page: bool| {
-        let is_other = |item| is_page(item) == page && item.action != translate;
+        let is_other = |item| is_page(item) == page && !is_translate(item);
         scored.iter().any(|((score, _), item)| *score > MAX_SNIPPET_SCORE && is_other(item))
     };
     // A service "Google Translate" stays before the page. "panel" means all the pages.
@@ -1138,6 +1176,12 @@ pub fn build_magic_bar_items(
     scored.sort_by(|(a_score, a), (b_score, b)| {
         (b_score, is_later(a), &a.title).cmp(&(a_score, is_later(b), &b.title))
     });
+    let place = |action| scored.iter().position(|(_, item)| item.action == action);
+    if let Some((page, selection)) = place(translate.clone()).zip(place(MagicBarAction::Translate)) {
+        if page < selection {
+            scored[page..=selection].rotate_right(1);
+        }
+    }
     let mut items: Vec<MagicBarItem> = scored.into_iter().map(|(_, item)| item).collect();
     items.truncate(MAX_ITEMS);
 
@@ -1155,7 +1199,7 @@ pub fn build_magic_bar_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::types::ServiceRuntime;
+    use crate::domain::types::{Provider, ServiceRuntime};
 
     fn seq_id() -> impl FnMut() -> String {
         let mut n = 0usize;
@@ -1180,7 +1224,8 @@ mod tests {
             let title = title.to_string();
             todo_item(&Todo { id, list_id: 1, title, due: None, done: false, source: None }, "Home")
         };
-        Library { items: (1..).zip(titles).map(item).collect(), page: page.map(str::to_string) }
+        let items = (1..).zip(titles).map(item).collect();
+        Library { items, page: page.map(str::to_string), translate: None }
     }
 
     fn actions(
@@ -1341,7 +1386,7 @@ mod tests {
                 Snippet { id: name.to_string(), name: name.to_string(), body: body.to_string() };
             snippet_item(&snippet, "Slack")
         };
-        Library { items: names.iter().map(item).collect(), page: None }
+        Library { items: names.iter().map(item).collect(), ..Library::default() }
     }
 
     fn insert(name: &str) -> MagicBarAction {
@@ -1718,6 +1763,80 @@ mod tests {
         }
     }
 
+    /// Text is selected in Slack, and DeepL is set up.
+    fn with_selection(library: Library) -> Library {
+        let settings = TranslationSettings {
+            provider: Some(Provider::DeepL),
+            address: "https://api-free.deepl.com".to_string(),
+            has_key: true,
+            ..TranslationSettings::default()
+        };
+        Library { translate: translate_item(&settings, "Slack"), ..library }
+    }
+
+    #[test]
+    fn the_item_for_a_selection_names_its_page_and_who_gets_it() {
+        let item = with_selection(Library::default()).translate.unwrap();
+        assert_eq!(item.title, "Translate selection with DeepL");
+        assert_eq!(item.subtitle, "Sends the selected text of Slack to api-free.deepl.com");
+        assert_eq!(translate_item(&TranslationSettings::default(), "Slack"), None);
+    }
+
+    #[test]
+    fn translate_and_enter_sends_the_selection_or_opens_the_page() {
+        let mut state = AppState::initial_with_id(seq_id());
+        let [selection, none] = [with_selection(Library::default()), Library::default()];
+        let opens = MagicBarAction::OpenPanel(PanelPage::Translate);
+        for page in PanelPage::ALL {
+            state.settings.panel_page = page;
+            for query in ["tran", "translate", ">translate", "translation"] {
+                let found = actions(&state, &selection, &[], query);
+                assert_eq!(found[..2], [MagicBarAction::Translate, opens.clone()], "{query}");
+                assert_eq!(actions(&state, &none, &[], query)[0], opens, "{query}");
+            }
+        }
+        for query in ["selection", "deepl"] {
+            assert_eq!(actions(&state, &selection, &[], query)[0], MagicBarAction::Translate);
+        }
+    }
+
+    #[test]
+    fn a_selection_is_not_sent_by_a_query_that_means_something_else() {
+        let mut make_id = seq_id();
+        let mut state = AppState::initial_with_id(&mut make_id);
+        let selection = with_selection(library(&["Translate the letter"], None));
+        let is_found = |state: &AppState, query: &str| {
+            actions(state, &selection, &[], query).contains(&MagicBarAction::Translate)
+        };
+        assert_eq!(actions(&state, &selection, &[], "translate")[0], MagicBarAction::ShowTodo(1));
+        for query in ["t", "tr", "se", "slack", "sends", "text", "api-free", "panel", "trseldpl"] {
+            assert!(!is_found(&state, query), "{query}");
+        }
+        for query in ["@", "@translate", "#translate", "+translate", "/translate"] {
+            assert!(!is_found(&state, query), "{query}");
+        }
+        for service in ["Google Translate", "DeepL"] {
+            let id =
+                state.create_service(service, "a.example", None, "", "", true, &mut make_id).unwrap();
+            let query = service.split(' ').next_back().unwrap();
+            let found = actions(&state, &selection, &[], query);
+            assert_eq!(found[0], MagicBarAction::ActivateService(id), "{query}");
+            assert!(found.contains(&MagicBarAction::Translate), "{query}");
+        }
+    }
+
+    #[test]
+    fn enter_alone_sends_no_selection() {
+        let state = AppState::initial_with_id(seq_id());
+        let library = with_selection(Library::default());
+        let recent = ["act:translate-selection".to_string()];
+        for (query, needs_choice) in [("", true), (">", true), ("translate", false)] {
+            let result = build_magic_bar_items(&state, &HashMap::new(), &recent, &library, query);
+            assert_eq!(result.items[0].action, MagicBarAction::Translate, "{query}");
+            assert_eq!(result.needs_choice(), needs_choice, "{query}");
+        }
+    }
+
     #[test]
     fn the_list_of_all_actions_has_room_for_every_action() {
         let mut make_id = seq_id();
@@ -1728,7 +1847,8 @@ mod tests {
         });
         state.activate_service(&mail).unwrap();
         let shown = |state: &AppState| -> Vec<String> {
-            let res = build(state, &HashMap::new(), &[], ">");
+            let library = with_selection(Library::default());
+            let res = build_magic_bar_items(state, &HashMap::new(), &[], &library, ">");
             res.items.into_iter().map(|item| item.id).collect()
         };
         for split in [false, true] {
@@ -1739,6 +1859,7 @@ mod tests {
             assert!(shown.contains(&"act:panel:todos".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:panel:snippets".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:panel:translate".to_string()), "{shown:?}");
+            assert!(shown.contains(&"act:translate-selection".to_string()), "{shown:?}");
             assert!(shown.contains(&"act:write-todo".to_string()), "{shown:?}");
             // The last action of the list.
             assert!(shown.contains(&"act:edit-workspace".to_string()), "{shown:?}");

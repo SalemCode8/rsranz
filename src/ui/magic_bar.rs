@@ -396,7 +396,9 @@ fn build_item_icon(
         MagicBarAction::OpenPanel(PanelPage::Snippets) | MagicBarAction::InsertSnippet(_) => {
             Icon::Snippet
         }
-        MagicBarAction::OpenPanel(PanelPage::Translate) => Icon::Translate,
+        MagicBarAction::OpenPanel(PanelPage::Translate) | MagicBarAction::Translate => {
+            Icon::Translate
+        }
         MagicBarAction::AddTodo { linked: true, .. } => Icon::Globe,
         MagicBarAction::AddTodo { .. } | MagicBarAction::WriteTodo => Icon::Plus,
         MagicBarAction::SetQuiet(QuietChoice::Off) => Icon::Bell,

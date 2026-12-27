@@ -1,17 +1,20 @@
 use std::cell::RefCell;
-use std::rc::Rc;
-use std::time::Duration;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
+use webkit2gtk::{
+    ContextMenuExt, ContextMenuItem, EditorStateExt, HitTestResultExt, WebView, WebViewExt,
+};
 
 use super::AppController;
 use crate::domain::translation::{
-    answer, destination, is_ai, key_name, language, request, Language, Setup, Translation,
-    TranslationError,
+    answer, destination, is_ai, key_name, language, request, selection, service_name, Language,
+    Selection, Setup, Translation, TranslationError, MAX_CHARS,
 };
-use crate::domain::types::TranslationSettings;
+use crate::domain::types::{PanelPage, TranslationSettings};
 use crate::platform::http;
 use crate::platform::secrets::SecretStore;
 use crate::ui::translation::{SetupAction, SetupPage, TranslationAction};
@@ -19,12 +22,126 @@ use crate::ui::translation::{SetupAction, SetupPage, TranslationAction};
 /// An AI model on this computer can be slow.
 const TIME_LIMIT: Duration = Duration::from_secs(120);
 const MAX_ANSWER: usize = 1024 * 1024;
+/// How long a page may take to give what is selected.
+const MAX_READ: Duration = Duration::from_secs(2);
+/// A bit more than the 5 s after which WebKit itself ends the "user activation" of a page.
+const MAX_ACTIVATION: Duration = Duration::from_secs(6);
+
+/// The page cannot change what the names in it mean.
+const SCRIPT_WORLD: &str = "switchboard";
+/// The selection is in the frame or component with the keyboard. An error, such as for a frame of
+/// another site, would go to the `onerror` of the page.
+const READ_SELECTION: &str = "
+    (function read(view) {
+        try {
+            let field = view.document.activeElement;
+            while (field?.shadowRoot) field = field.shadowRoot.activeElement;
+            if (field?.contentWindow) return read(field.contentWindow);
+            return view.getSelection().toString();
+        } catch {
+            return '';
+        }
+    })(window)";
 
 fn chosen_language(settings: &TranslationSettings) -> Language {
     language(&settings.language, &glib::language_names())
 }
 
+/// Empty if it cannot be read.
+async fn selected_text(view: &WebView) -> String {
+    // The longest characters count twice.
+    let script = format!("{READ_SELECTION}.slice(0, {})", 2 * MAX_CHARS + 2);
+    let read = view.run_javascript_in_world_future(&script, SCRIPT_WORLD);
+    let result = glib::future_with_timeout(MAX_READ, read).await;
+    let value = result.ok().and_then(Result::ok).and_then(|result| result.js_value());
+    value.map(|value| value.to_string()).unwrap_or_default()
+}
+
+/// Lets the user translate a selection from the menu of the page.
+pub(super) fn connect_view(ctrl: &Weak<RefCell<AppController>>, view: &WebView) {
+    view.connect_event({
+        let ctrl = ctrl.clone();
+        move |view, event| {
+            use gdk::EventType::{ButtonPress, KeyPress, TouchBegin};
+            let is_press = matches!(event.event_type(), ButtonPress | KeyPress | TouchBegin);
+            if let Some(ctrl) = ctrl.upgrade().filter(|_| is_press) {
+                if let Ok(c) = ctrl.try_borrow() {
+                    c.pressed_page.replace(Some((view.downgrade(), Instant::now())));
+                }
+            }
+            glib::Propagation::Proceed
+        }
+    });
+    let ctrl = ctrl.clone();
+    view.connect_context_menu(move |view, menu, _, hit| {
+        let service = ctrl.upgrade().filter(|_| hit.context_is_selection()).and_then(|ctrl| {
+            let ctrl = ctrl.try_borrow().ok()?;
+            ctrl.prepare_translation(view)
+        });
+        if let Some(service) = service {
+            let action = gio::SimpleAction::new("translate-selection", None);
+            let (ctrl, view) = (ctrl.clone(), view.downgrade());
+            action.connect_activate(move |_, _| {
+                if let Some((ctrl, view)) = ctrl.upgrade().zip(view.upgrade()) {
+                    AppController::translate_selection(&ctrl, &view);
+                }
+            });
+            // A single one would mark the next letter as the key of the item.
+            let label = format!("Translate selection with {service}").replace('_', "__");
+            menu.append(&ContextMenuItem::new_separator());
+            menu.append(&ContextMenuItem::from_gaction(&action, &label, None));
+        }
+        false
+    });
+}
+
 impl AppController {
+    /// The service for what is selected in the page. `None` if there is no text or no service.
+    pub(super) fn prepare_translation(&self, view: &WebView) -> Option<String> {
+        let service = service_name(&self.state.settings.translation)?;
+        // WebKit does not allow it in a password field.
+        view.editor_state().filter(EditorStateExt::is_copy_available)?;
+        // Every script ends the "user activation" of a page early, which the page can see. After this
+        // one, it does not see the one that reads. Any other page would get an activation by it.
+        let is_active = self.pressed_page.borrow().as_ref().is_some_and(|(page, since)| {
+            page.upgrade().as_ref() == Some(view) && since.elapsed() < MAX_ACTIVATION
+        });
+        if is_active {
+            view.run_javascript_in_world("", SCRIPT_WORLD, gio::Cancellable::NONE, |_| ());
+        }
+        Some(service)
+    }
+
+    /// Sends what is selected in the page, and shows it in the panel.
+    pub(super) fn translate_selection(ctrl: &Rc<RefCell<Self>>, view: &WebView) {
+        let (ctrl, view) = (Rc::clone(ctrl), view.clone());
+        let page = Rc::clone(&ctrl.borrow().translation);
+        let turn = page.next_turn();
+        glib::spawn_future_local(async move {
+            // Before the panel opens. A page can drop its selection when it loses the keyboard or gets
+            // narrower.
+            let selected = selection(&selected_text(&view).await);
+            if !page.is_turn(turn) {
+                return;
+            }
+            Self::open_panel(&ctrl, PanelPage::Translate);
+            let Some(Selection { text, is_cut }) = selected else {
+                let hint = "Switchboard cannot read the selection here. Copy the text and paste it.";
+                return page.say(Some(hint));
+            };
+            let note = is_cut.then(|| {
+                format!(
+                    "The selection is too long. These are its first {MAX_CHARS} characters. Press \
+                     Translate to send them."
+                )
+            });
+            page.fill(&text, note.as_deref());
+            if note.is_none() {
+                Self::translate(&ctrl, text);
+            }
+        });
+    }
+
     pub(super) fn show_translation(ctrl: &Rc<RefCell<Self>>) {
         let (page, settings) = {
             let c = ctrl.borrow();

@@ -7,9 +7,9 @@ use gtk::prelude::*;
 use super::permissions::ANSWER_DELAY;
 use super::snippets::SnippetTarget;
 use super::{show_window, AppController};
-use crate::domain::magic_bar::{Library, MagicBarAction, MagicBarItem};
+use crate::domain::magic_bar::{translate_item, Library, MagicBarAction, MagicBarItem};
 use crate::domain::state::new_id;
-use crate::domain::types::{ShellCommand, ZoomStep};
+use crate::domain::types::{PanelPage, ShellCommand, ZoomStep};
 use crate::platform::link_handlers::follow_services;
 use crate::platform::uri::{parse_link, LinkRequest, LINKED_APPS};
 use crate::ui::dialogs::open_question_dialog;
@@ -203,13 +203,17 @@ impl AppController {
             if let Some(target) = &page.target {
                 items.extend(c.snippet_items(target));
             }
+            let translate = page.target.as_ref().and_then(|target| {
+                c.prepare_translation(&target.view()?)?;
+                translate_item(&c.state.settings.translation, &target.name)
+            });
             let page = page.link.as_ref().map(|link| link.name.clone());
             let input = MagicBarInput {
                 state: c.state.clone(),
                 runtime: c.pool.runtime_snapshot(),
                 favicons: c.pool.favicons_snapshot(),
                 recent_ids: c.recent_ids.clone(),
-                library: Library { items, page },
+                library: Library { items, page, translate },
                 query: query.to_string(),
             };
             (own_window.unwrap_or_else(|| c.window.clone().upcast()), input)
@@ -402,6 +406,10 @@ impl AppController {
                     AppController::insert_snippet(ctrl, &id, target);
                 }
             }
+            MagicBarAction::Translate => match page.target.as_ref().and_then(SnippetTarget::view) {
+                Some(view) => AppController::translate_selection(ctrl, &view),
+                None => AppController::open_panel(ctrl, PanelPage::Translate),
+            },
             MagicBarAction::NewTab => AppController::open_tab(ctrl, "", None),
             MagicBarAction::ToggleTheme => {
                 let mut c = ctrl.borrow_mut();

@@ -31,7 +31,7 @@ pub(super) struct SnippetTarget {
 
 impl SnippetTarget {
     /// `None` if the user does not see it any more, or if it moved to another site.
-    fn view(&self) -> Option<WebView> {
+    pub(super) fn view(&self) -> Option<WebView> {
         let is_same = |view: &WebView| {
             let origin = view.uri().and_then(|uri| origin_of(&uri));
             view.is_mapped() && origin.as_ref() == Some(&self.origin)

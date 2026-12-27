@@ -116,6 +116,8 @@ pub struct AppController {
     todos: Rc<TodosPage>,
     snippets: Rc<SnippetsPage>,
     translation: Rc<TranslationPage>,
+    /// The page where the user last clicked or pressed a key, and when.
+    pressed_page: RefCell<Option<(glib::WeakRef<WebView>, Instant)>>,
     /// The number of overdue todos on the button of the panel, and the day when it was put there.
     overdue: Option<(String, i64)>,
     /// Opened when it is needed first.
@@ -407,6 +409,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
             Rc::new(move |id, service, view| {
                 let ctrl = holder.borrow().clone().unwrap_or_default();
                 downloads::connect_view(view);
+                translation::connect_view(&ctrl, view);
                 // Before the permissions, which refuse what they do not ask about.
                 if let Some(service) = service {
                     notifications::connect_view(&ctrl, service, view);
@@ -506,6 +509,7 @@ pub fn build_main_window(app: &gtk::Application) -> gtk::ApplicationWindow {
         todos,
         snippets,
         translation,
+        pressed_page: RefCell::default(),
         overdue: None,
         database: None,
         has_newer_todos: false,

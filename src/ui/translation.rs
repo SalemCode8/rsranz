@@ -46,6 +46,7 @@ pub struct TranslationPage {
     result: gtk::TextView,
     about: gtk::Label,
     job: RefCell<Option<glib::JoinHandle<()>>>,
+    turn: Cell<u32>,
 }
 
 fn pill_button(label: &str) -> gtk::Button {
@@ -61,7 +62,7 @@ impl TranslationPage {
 
         let missing = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let hint = "Choose one in the settings, such as DeepL or a server of your own. \
-                    Your text only goes there when you press Translate.";
+                    Your text only goes there when you choose Translate.";
         let missing_note = empty_note("No translation service yet", hint);
         missing_note.show();
         missing.pack_start(&missing_note, false, false, 0);
@@ -175,6 +176,7 @@ impl TranslationPage {
             result,
             about,
             job: RefCell::default(),
+            turn: Cell::default(),
         });
         let run = {
             let page = Rc::downgrade(&page);
@@ -245,9 +247,31 @@ impl TranslationPage {
         self.job.borrow().is_some()
     }
 
+    /// Starts something that takes the place of all before it, and returns its number.
+    pub fn next_turn(&self) -> u32 {
+        self.turn.set(self.turn.get() + 1);
+        self.turn.get()
+    }
+
+    pub fn is_turn(&self, turn: u32) -> bool {
+        self.turn.get() == turn
+    }
+
+    /// Puts the text of a page in place of all that is there. `note` tells why it is not sent.
+    pub fn fill(&self, text: &str, note: Option<&str>) {
+        self.cancel();
+        self.say(note);
+        self.result_area.hide();
+        if let Some(buffer) = self.text.buffer() {
+            buffer.set_text(text);
+            buffer.place_cursor(&buffer.start_iter());
+        }
+    }
+
     /// `job` ends with `finish`.
     pub fn start(&self, job: glib::JoinHandle<()>) {
         self.cancel();
+        self.next_turn();
         self.job.replace(Some(job));
         self.say(None);
         self.result_area.hide();
