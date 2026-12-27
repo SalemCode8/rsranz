@@ -1519,6 +1519,10 @@ window.theme-dark,
   color: #fca5a5;
 }
 
+.theme-dark check:not(:checked) {
+  border-color: #8493a9;
+}
+
 .theme-dark .permission-bar {
   background-color: #1c222e;
   border-color: #52637e;
